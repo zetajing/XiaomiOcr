@@ -1,0 +1,47 @@
+# 本机验证记录
+
+## 公式识别与预览更新
+
+- 新增公式模式与符号位置约束，默认文档解析；小图精细处理和自动浅色底可分别关闭。
+- 从用户提供的界面截图提取公式区域，重采样至 457 × 212，作为近似复现输入；这不是原始截图文件，不能代替对原图的精度评估。
+- Q6 与 BF16 对照：基础文字、公式、精细公式、精细文档模式均完成真实推理。两种权重都将卷积星号输出成上标，故未宣称 BF16 或放大解决了该符号的准确率问题，保留 Q6 为默认。BF16 文件留在 D:\models 供后续对照，SHA-256 d796fa2cd211ba39a40f37691fc0046aa49f59c7968ec844eb9e81f2ae476a52。
+- 原项目 dense-equations.jpg 示例（1800 × 1303）通过 Q6 真实推理，文档模式约 41.1 秒，输出未截断。这是功能检查，不是逐符号精度评分。
+- 从真实输出提取的 31 段公式全部通过离线 KaTeX 渲染检查，包含行内与独立公式、矩阵、粗体、黑板粗体和公式编号。
+- 发现 Vulkan 视觉编码在大图上偶发 mtmd 失败并退出；改为 CPU 视觉编码、GPU 语言模型。相同密集页面在兼容模式下完整推理约 57.2 秒，未截断；服务异常退出也会通知窗口刷新状态。
+- 最终桌面端到端检查通过：启动兼容模式、载入 dense-equations.jpg、点击识别，窗口显示 4605 字符 / 57.7 秒，并正确呈现正文中的行内公式和带编号的独立公式卡片。应用保持打开供继续使用。
+- .NET 检查覆盖模式提示词、数学分隔符、原文符号保持、图片反色开关、精细输入尺寸、异常结果及取消；源码 Release 构建无警告、无错误。
+
+```powershell
+dotnet run --project checks\XiaomiOcr.Checks.csproj -c Release
+node checks\Verify-Math.cjs
+dotnet run --project checks\XiaomiOcr.Checks.csproj -c Release -- --compare checks\formula-baseline.png
+dotnet run --project checks\XiaomiOcr.Checks.csproj -c Release -- --compare checks\formula-baseline.png D:\models\Xiaomi-OCR-0.BF16.gguf
+```
+
+## 初版验证
+
+2026-11-16，Windows 11 x64，Intel Core Ultra 5 336H / Intel Graphics。
+
+- Release 构建：通过，无警告、无错误。
+- 模拟 HTTP 协议检查：通过。覆盖 PNG Data URL、纯文本 / 文档提示词、关闭 thinking、Unicode 输出、输出截断、HTTP 错误、异常结果、空结果与取消。
+- llama.cpp：官方 Windows Vulkan 运行时 b12428 / b4c0e00a4；`--list-devices` 返回 Vulkan0: Intel(R) Graphics。
+- 模型：`D:\models\Xiaomi-OCR-0.Q6_K.gguf`，629744384 字节。
+- 视觉文件：`D:\models\Xiaomi-OCR-0.mmproj-bf16.gguf`，207346624 字节；SHA-256 `634d6bc95781ebf4a3f06570a59859fa5082d488db540fd474bc6b4061aec90e`，匹配下载仓库 LFS 标识。
+- 真实服务集成：通过应用自身的 ServerController / OcrClient，以 GPU 模式启动，健康检查就绪后发送 sample.png，检查金额与年份。
+- 桌面界面检查：通过。实际操作启动模型、文件对话框选图、开始识别；窗口显示中英文结果与金额，耗时 2.5 秒。测试后程序保持打开，可直接更换图片使用。
+- 测试图：1100 × 500，中英文文本。后端报告 prompt eval 4.552 秒，generation 0.849 秒，总计 5.401 秒（不含首次模型加载与 HTTP/UI 开销）。结果如下：
+
+```text
+小米 OCR 本地识别测试
+Invoice No. 2026-001
+Total: CNY 128.50
+本机运行，无需上传图片。
+```
+
+这是单张清晰测试图的功能验证，不是文档集精度评测；不代表复杂表格、手写、密集文档效果。CPU 路径与 NPU 未进行真实模型识别性能验证。
+
+复现真实服务检查：
+
+```powershell
+dotnet run --project checks\XiaomiOcr.Checks.csproj -c Release -- --live .\runtime\llama-server.exe D:\models\Xiaomi-OCR-0.Q6_K.gguf D:\models\Xiaomi-OCR-0.mmproj-bf16.gguf .\checks\sample.png gpu
+```

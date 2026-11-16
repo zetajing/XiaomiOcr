@@ -1,0 +1,1 @@
+\[(f ^ {*} g) (z) = \int_ {- \infty} ^ {\infty} f (x) g (z - x) d x\]

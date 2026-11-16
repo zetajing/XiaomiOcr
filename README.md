@@ -1,0 +1,73 @@
+# Xiaomi OCR 本地工作台
+
+独立的 Windows 桌面项目，使用 Xiaomi-OCR-0 的 GGUF 模型识别图片。与 Translation 项目没有代码或配置依赖。
+
+## 功能
+
+- 选择、拖入图片，或粘贴截图；支持打开程序时传入图片路径。
+- 提取纯文本，或解析为 Markdown / OTSL 表格 / LaTeX 公式。
+- 图片预览、可编辑结果、复制、导出 TXT / Markdown。
+- 正文与公式混排预览，支持矩阵、上下标、求和、积分、公式编号；原文 / LaTeX 页签可编辑并实时刷新预览。
+- 专门的公式识别模式，以及可关闭的精细识别、深色底转浅色处理。
+- 启动与停止独立 llama-server 子进程；加载和识别支持取消、Esc。
+- CPU 或 GPU 模式。GPU 需配套运行时和驱动，本项目准备了 Vulkan 版本供 Intel 核显使用。
+  为避免部分 Intel Vulkan 驱动在整页图片上出现视觉编码失败，视觉编码固定使用 CPU；GPU 模式仍将语言模型层卸载到 GPU。
+- 只通过 `127.0.0.1` 调用本机服务；无在线识别接口。
+
+**不支持 NPU 推理。不包含 PDF、批量识别和截图选区功能。** 社区 GGUF 的 OCR 精度需要实际核验，不能直接沿用原版模型的评测成绩。
+
+## 模型与运行时
+
+必须同时准备两个配套文件：
+
+1. `Xiaomi-OCR-0.Q6_K.gguf`（约 630 MB）
+2. `Xiaomi-OCR-0.mmproj-bf16.gguf`（约 207 MB）
+
+[模型下载](https://huggingface.co/prithivMLmods/Xiaomi-OCR-0-GGUF/tree/main) · [原始模型说明](https://huggingface.co/xiaomi-research/Xiaomi-OCR-0)
+
+在 PowerShell 中准备运行时和视觉文件（已有文件会校验 SHA-256）：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\Setup.ps1 -Backend vulkan -ModelsDirectory D:\models
+```
+
+脚本固定使用官方 llama.cpp `b12428`。CPU 模式也可使用 Vulkan 运行时；没有兼容图形驱动的电脑可以选择 `-Backend cpu`。首次准备需要联网。主模型需要自行放入所选文件夹，脚本不会重复下载主模型。
+
+## 运行
+
+开发环境：Windows x64、.NET 8 或更高版本 SDK。
+
+```powershell
+dotnet run --project .\XiaomiOcr.csproj
+```
+
+在设置中选择 `runtime\llama-server.exe`、OCR 主模型、视觉 mmproj。选择运行设备，点击“启动模型”，模型就绪后选择图片并“开始识别”。更改模型或设备前需先停止模型。
+
+默认选择“文档解析 / 公式”，适合正文与数学混排。只识别公式截图时可选择“公式识别 / LaTeX”；普通文字选择“提取纯文本”。右侧“排版预览”显示公式，“原文 / LaTeX”保留模型输出；编辑原文会刷新预览。复制、导出使用原文，不会偷偷修改模型识别的运算符或上下标。未知语法会显示原文。
+
+精细识别会放大小图、添加留白，并将输入尺寸对齐到 32 像素。深色底处理仅在图像主要为灰黑背景时反色，可关闭进行对比。原图预览不变，长边按 2048 像素限制，输出包含额外留白。放大不能恢复源图缺失的细节，密集公式尽量使用原始高分辨率图，避免对网页缩略图再次截图。WebP 依赖系统解码器；动画或多页图片只识别第一帧。
+
+默认上下文 16384 token，输出上限 4096 token；达到输出上限时界面会提示。使用原版文字 / 文档任务提示词、增加符号位置约束的公式提示词、贪心生成并关闭 thinking。表格的 OTSL 是结构标记，目前预览不渲染表格和全部 Markdown 语法。首次加载和整页 CPU 推理可能较慢，加载及单次识别超时均为 5 分钟。
+
+预览使用本地打包的 KaTeX 0.19.1 和 Microsoft Edge WebView2 Runtime，不访问在线渲染服务；预览不允许运行识别文本中的 HTML 或脚本。若电脑缺少 [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)，原文识别仍可用。
+
+取消请求后后端可能仍在结束推理；若持续占用，可以停止模型再启动。退出窗口时程序会结束自己启动的服务进程，不会结束其他 llama-server 实例。应用拒绝占用已有本机端口。
+
+## 检查与发布
+
+```powershell
+dotnet build .\XiaomiOcr.csproj -c Release
+dotnet run --project .\checks\XiaomiOcr.Checks.csproj -c Release
+node .\checks\Verify-Math.cjs
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\Publish.ps1
+```
+
+发布后运行 `dist\XiaomiOcr.exe`，需要 Windows x64 的 .NET 8 Desktop Runtime。可将整个 `dist` 文件夹复制到其他电脑；模型需另外提供，设置中的绝对路径也需要重新选择。分发 llama.cpp 时应保留运行时附带的许可证。
+
+设置保存在 `%LOCALAPPDATA%\XiaomiOcr\settings.json`，预览浏览器缓存位于同目录 `PreviewCache`。OCR 图片和结果不自动写盘；服务日志仅保留在当前窗口内，导出文件由用户指定位置保存。程序无自动模型下载或在线数据上传功能；Setup 脚本会访问 GitHub 和 Hugging Face。
+
+## 兼容性
+
+普通 llama.cpp 的 CPU/GPU 多模态支持，与 OpenVINO 后端的 NPU 支持是两条不同路径。Xiaomi-OCR-0 基于 Qwen3.5-0.8B；请使用支持该架构和视觉投影的新版 llama.cpp。主模型文件能被加载，并不能单独证明图片识别完整可用。
+
+[llama.cpp 服务接口与参数](https://github.com/ggml-org/llama.cpp/tree/master/tools/server) · [OpenVINO 后端限制](https://github.com/ggml-org/llama.cpp/blob/master/docs/backend/OPENVINO.md)

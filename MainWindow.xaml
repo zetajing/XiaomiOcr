@@ -1,0 +1,65 @@
+<Window x:Class="XiaomiOcr.MainWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:wv="clr-namespace:Microsoft.Web.WebView2.Wpf;assembly=Microsoft.Web.WebView2.Wpf"
+        Title="Xiaomi OCR · 本地文字识别" Icon="Assets/app-icon.ico" Width="1240" Height="900" MinWidth="960" MinHeight="720" Background="#F3F6F8" FontFamily="Microsoft YaHei UI" FontSize="13" Closing="OnClosing" AllowDrop="True" Drop="OnDrop" PreviewDragOver="OnDragOver" PreviewKeyDown="OnKeyDown">
+  <Grid Margin="28,22">
+    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+    <Grid Margin="0,0,0,18">
+      <StackPanel><TextBlock Text="XIAOMI OCR" FontSize="12" FontWeight="Bold" Foreground="#007F7B"/><TextBlock Text="让图片里的文字，回到你的工作中。" FontSize="25" FontWeight="SemiBold" Margin="0,5,0,5"/><TextBlock Text="本地图片识别 · 纯文本 / 文档解析 · CPU 与 GPU 推理" Foreground="#607787"/></StackPanel>
+      <Border HorizontalAlignment="Right" VerticalAlignment="Top" Background="#DDF0EC" CornerRadius="12" Padding="12,6"><TextBlock Text="本机处理" Foreground="#006C63"/></Border>
+    </Grid>
+    <Border Grid.Row="1" Background="White" CornerRadius="10" Padding="18" Margin="0,0,0,18">
+      <Expander Header="模型与运行设置" IsExpanded="True" FontWeight="SemiBold">
+        <Grid Margin="0,12,0,0" TextElement.FontWeight="Normal" x:Name="SettingsPanel">
+          <Grid.ColumnDefinitions><ColumnDefinition Width="100"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+          <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+          <TextBlock Text="推理程序" VerticalAlignment="Center"/>
+          <TextBox x:Name="ServerPathBox" Grid.Column="1" Margin="0,0,10,8" AutomationProperties.Name="推理程序路径"/>
+          <Button Grid.Column="2" Content="选择 EXE" Click="SelectServer" Margin="0,0,0,8"/>
+          <TextBlock Grid.Row="1" Text="OCR 模型" VerticalAlignment="Center"/>
+          <TextBox x:Name="ModelPathBox" Grid.Row="1" Grid.Column="1" Margin="0,0,10,8" AutomationProperties.Name="OCR 模型路径"/>
+          <Button Grid.Row="1" Grid.Column="2" Content="选择 GGUF" Click="SelectModel" Margin="0,0,0,8"/>
+          <TextBlock Grid.Row="2" Text="视觉 mmproj" VerticalAlignment="Center"/>
+          <TextBox x:Name="ProjectorPathBox" Grid.Row="2" Grid.Column="1" Margin="0,0,10,8" AutomationProperties.Name="视觉投影路径"/>
+          <Button Grid.Row="2" Grid.Column="2" Content="选择 GGUF" Click="SelectProjector" Margin="0,0,0,8"/>
+          <StackPanel Grid.Row="3" Grid.ColumnSpan="3" Orientation="Horizontal" Margin="0,5,0,0">
+            <TextBlock Text="运行设备" VerticalAlignment="Center" Margin="0,0,12,0"/>
+            <ComboBox x:Name="DeviceBox" Width="220" SelectedIndex="0" VerticalContentAlignment="Center" AutomationProperties.Name="运行设备"><ComboBoxItem Content="CPU（兼容优先）"/><ComboBoxItem Content="GPU（需对应运行时）"/></ComboBox>
+            <TextBlock Text="本机端口" VerticalAlignment="Center" Margin="22,0,10,0"/><TextBox x:Name="PortBox" Width="70" Text="8091" AutomationProperties.Name="本机端口"/>
+            <TextBlock Text="需新版 llama.cpp；此版本不启用 NPU。" VerticalAlignment="Center" Foreground="#607787" Margin="20,0,0,0"/>
+          </StackPanel>
+        </Grid>
+      </Expander>
+    </Border>
+    <Grid Grid.Row="2">
+      <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="18"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+      <Border Background="White" CornerRadius="10" Padding="18">
+        <Grid><Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+          <StackPanel Margin="0,0,0,14"><TextBlock Text="01 / 图片" FontSize="17" FontWeight="SemiBold"/><StackPanel Orientation="Horizontal" Margin="0,12,0,0"><Button x:Name="OpenButton" Content="选择图片" Click="OpenImage"/><Button x:Name="PasteButton" Content="粘贴截图" Click="PasteImage"/></StackPanel><WrapPanel Margin="0,10,0,0"><CheckBox x:Name="PrecisionBox" Content="精细识别" IsChecked="True" Margin="0,0,18,0" ToolTip="增加小图的输入分辨率与留白，可能增加耗时"/><CheckBox x:Name="DarkBackgroundBox" Content="深色底转浅色" IsChecked="True" ToolTip="仅对以灰黑背景为主的图片自动反色；可取消以对比原图效果"/></WrapPanel></StackPanel>
+          <Border Grid.Row="1" Background="#F4F7F9" BorderBrush="#DBE4E9" BorderThickness="1" CornerRadius="8" ClipToBounds="True">
+            <Grid><TextBlock x:Name="EmptyHint" Text="拖入一张图片，或粘贴截图&#x0a;&#x0a;PNG · JPG · BMP · TIFF · WebP*&#x0a;* WebP 需要系统图像解码器" TextAlignment="Center" VerticalAlignment="Center" Foreground="#788C99" LineHeight="24"/><Image x:Name="PreviewImage" Stretch="Uniform" Margin="8"/></Grid>
+          </Border>
+          <TextBlock x:Name="ImageInfo" Grid.Row="2" Text="尚未选择图片" Foreground="#607787" TextTrimming="CharacterEllipsis" Margin="0,12,0,0"/>
+        </Grid>
+      </Border>
+      <Border Grid.Column="2" Background="White" CornerRadius="10" Padding="18">
+        <Grid><Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+          <Grid Margin="0,0,0,14"><TextBlock Text="02 / 识别结果" FontSize="17" FontWeight="SemiBold"/><ComboBox x:Name="ModeBox" HorizontalAlignment="Right" Width="160" SelectedIndex="1" VerticalContentAlignment="Center" AutomationProperties.Name="识别模式"><ComboBoxItem Content="提取纯文本"/><ComboBoxItem Content="文档解析 / 公式"/><ComboBoxItem Content="公式识别 / LaTeX"/></ComboBox></Grid>
+          <TabControl x:Name="ResultTabs" Grid.Row="1" BorderThickness="0" Background="#FAFCFD">
+            <TabItem Header="排版预览"><Grid><wv:WebView2 x:Name="MathPreview" DefaultBackgroundColor="#FAFCFD"/><TextBlock x:Name="PreviewError" Visibility="Collapsed" TextWrapping="Wrap" Margin="16" Foreground="#607787"/></Grid></TabItem>
+            <TabItem Header="原文 / LaTeX"><TextBox x:Name="ResultBox" TextChanged="ResultChanged" AcceptsReturn="True" AcceptsTab="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" VerticalContentAlignment="Top" BorderThickness="0" Background="#FAFCFD" Padding="12" FontSize="14" AutomationProperties.Name="识别结果"/></TabItem>
+          </TabControl>
+          <StackPanel Grid.Row="2" Orientation="Horizontal" Margin="0,12,0,0"><Button Content="复制结果" Click="CopyResult"/><Button Content="导出文件" Click="SaveResult"/><TextBlock x:Name="ResultInfo" VerticalAlignment="Center" Foreground="#607787"/></StackPanel>
+        </Grid>
+      </Border>
+    </Grid>
+    <StackPanel Grid.Row="3" Margin="0,18,0,0">
+      <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+        <Button x:Name="StartButton" Content="启动模型" Click="StartServer"/>
+        <Button x:Name="RecognizeButton" Grid.Column="1" Content="开始识别" Background="#007F7B" Foreground="White" Click="Recognize"/>
+        <Button x:Name="StopButton" Grid.Column="2" Content="停止模型" Click="StopServer"/>
+        <TextBlock x:Name="StatusText" Grid.Column="3" Text="准备就绪 · 选择模型和视觉文件后启动" VerticalAlignment="Center" TextWrapping="Wrap" Margin="10,0,0,0"/>
+      </Grid>
+      <ProgressBar x:Name="BusyBar" Height="3" IsIndeterminate="True" Visibility="Collapsed" Margin="0,10,0,0" Foreground="#007F7B"/>
+      <Expander Header="运行日志" Margin="0,12,0,0"><TextBox x:Name="LogBox" Height="110" IsReadOnly="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" FontFamily="Consolas" FontSize="11" Background="#EAF0F3"/></Expander>
+    </StackPanel>
+  </Grid>
+</Window>

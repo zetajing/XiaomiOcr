@@ -1,0 +1,5 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net8.0-windows</TargetFramework><UseWPF>true</UseWPF><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable></PropertyGroup>
+  <ItemGroup><Compile Include="..\Services\OcrClient.cs" Link="OcrClient.cs"/><Compile Include="..\Services\OcrSettings.cs" Link="OcrSettings.cs"/><Compile Include="..\Services\ServerController.cs" Link="ServerController.cs"/></ItemGroup>
+  <ItemGroup><Compile Include="..\Services\ImagePreparation.cs" Link="ImagePreparation.cs"/><Compile Include="..\Services\MathText.cs" Link="MathText.cs"/></ItemGroup>
+</Project>
