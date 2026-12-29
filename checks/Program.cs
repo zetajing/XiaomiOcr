@@ -7,6 +7,14 @@ using System.Net.Http;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 
+// 作为本地假服务子进程运行，验证启动过程中关闭时不会遗留进程。
+if (args.Contains("--alias"))
+{
+    Console.WriteLine("TEST_SERVER_READY:" + Environment.ProcessId);
+    await Task.Delay(Timeout.Infinite);
+    return;
+}
+
 static void Require(bool condition, string message)
 {
     if (!condition) throw new Exception(message);
@@ -75,6 +83,87 @@ OnSta(() =>
 if (File.Exists("checks/dense-equations-document-precision-q6.txt"))
     await File.WriteAllTextAsync("checks/math-blocks.json", JsonSerializer.Serialize(MathText.Split(await File.ReadAllTextAsync("checks/dense-equations-document-precision-q6.txt"))));
 Console.WriteLine("PASS: mixed math parsing, source preservation, dark image preparation, precision dimensions");
+
+string image_path = Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".png");
+try
+{
+    OnSta(() =>
+    {
+        var pixels = new byte[4096 * 1024 * 4];
+        var bitmap = BitmapSource.Create(4096, 1024, 96, 96, PixelFormats.Bgra32, null, pixels, 4096 * 4);
+        var encoder = new PngBitmapEncoder();
+        encoder.Frames.Add(BitmapFrame.Create(bitmap));
+        using var stream = File.Create(image_path);
+        encoder.Save(stream);
+        return true;
+    });
+    var loaded_image = await ImagePreparation.LoadAsync(image_path, default);
+    Require(loaded_image.OriginalWidth == 4096 && loaded_image.OriginalHeight == 1024,
+        "Original dimensions must be retained for display");
+    Require(loaded_image.Bitmap.IsFrozen && loaded_image.Bitmap.PixelWidth == 2048
+        && loaded_image.Bitmap.PixelHeight == 512, "Decoded image must be bounded and transferable across threads");
+    File.Delete(image_path); // OnLoad 必须释放文件，防止用户无法移动或删除图片。
+    var prepared_image = await ImagePreparation.PrepareAsync(loaded_image.Bitmap, false, false, default);
+    Require(prepared_image.Width == 2048 && prepared_image.Height == 512, "Async image preparation dimensions changed");
+    var png_image = OnSta(() =>
+    {
+        using var stream = new MemoryStream(prepared_image.Png);
+        return BitmapFrame.Create(stream, BitmapCreateOptions.None, BitmapCacheOption.OnLoad).PixelWidth;
+    });
+    Require(png_image == 2048, "Prepared PNG is invalid");
+    using var cancellation = new CancellationTokenSource();
+    cancellation.Cancel();
+    try
+    {
+        await ImagePreparation.PrepareAsync(loaded_image.Bitmap, true, true, cancellation.Token);
+        throw new Exception("Image preparation ignored cancellation");
+    }
+    catch (OperationCanceledException) { }
+}
+finally { File.Delete(image_path); }
+Console.WriteLine("PASS: bounded async decoding, frozen cross-thread image, released file, PNG output, cancellation");
+
+string model_path = Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".gguf");
+await File.WriteAllTextAsync(model_path, "test fixture");
+using (var test_server = new ServerController())
+{
+    var ready = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+    test_server.Log += line =>
+    {
+        if (line.StartsWith("TEST_SERVER_READY:")) ready.TrySetResult(int.Parse(line.Split(':')[1]));
+    };
+    var listener = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);
+    listener.Start();
+    int test_port = ((IPEndPoint)listener.LocalEndpoint).Port;
+    listener.Stop();
+    Task startup = test_server.StartAsync(new OcrSettings
+    {
+        ServerPath = Environment.ProcessPath!, ModelPath = model_path, ProjectorPath = model_path, Port = test_port
+    }, default);
+    try
+    {
+        int child_id = await ready.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await test_server.StopAsync().WaitAsync(TimeSpan.FromSeconds(10));
+        try { await startup; throw new Exception("Startup cancellation was ignored"); }
+        catch (OperationCanceledException) { }
+        Require(!test_server.IsRunning, "Stopped server is still marked running");
+        bool child_exited;
+        try
+        {
+            using var child = System.Diagnostics.Process.GetProcessById(child_id);
+            child_exited = child.HasExited;
+        }
+        catch (ArgumentException) { child_exited = true; }
+        Require(child_exited, "Server child process survived StopAsync");
+        await test_server.StopAsync();
+    }
+    finally
+    {
+        await test_server.StopAsync();
+        File.Delete(model_path);
+    }
+}
+Console.WriteLine("PASS: stop during startup, observed cancellation, child process exit, repeated stop");
 
 if (args.Length == 6 && args[0] == "--live")
 {

@@ -19,12 +19,15 @@ public partial class MainWindow : Window
     private readonly ServerController server = new();
     private readonly HttpClient http = new() { Timeout = TimeSpan.FromMinutes(5) };
     private CancellationTokenSource? operation;
-    private byte[]? imagePng;
+    private Task operationCompletion = Task.CompletedTask;
+    private Task previewInitialization = Task.CompletedTask;
+    private Task previewTask = Task.CompletedTask;
     private BitmapSource? originalImage;
     private bool resultIsFormula;
     private readonly System.Windows.Threading.DispatcherTimer previewTimer = new() { Interval = TimeSpan.FromMilliseconds(220) };
     private bool previewReady;
     private bool closing;
+    private bool closeReady;
 
     public MainWindow()
     {
@@ -49,8 +52,8 @@ public partial class MainWindow : Window
         previewTimer.Tick += async (_, _) => { previewTimer.Stop(); await UpdatePreviewAsync(); };
         ContentRendered += async (_, _) =>
         {
-            await InitializePreviewAsync();
-            if (Environment.GetCommandLineArgs().Skip(1).FirstOrDefault() is { } imagePath && File.Exists(imagePath)) LoadImage(imagePath);
+            await (previewInitialization = InitializePreviewAsync());
+            if (!closing && Environment.GetCommandLineArgs().Skip(1).FirstOrDefault() is { } imagePath && File.Exists(imagePath)) LoadImage(imagePath);
         };
     }
 
@@ -80,36 +83,40 @@ public partial class MainWindow : Window
     {
         if (PickFile("选择待识别图片", "图片|*.png;*.jpg;*.jpeg;*.bmp;*.tif;*.tiff;*.webp|所有文件|*.*") is { } file) LoadImage(file);
     }
-    private void LoadImage(string path)
+    private async void LoadImage(string path)
     {
-        try
+        await RunOperationAsync(async cancellation_token =>
         {
-            if (new FileInfo(path).Length > 50 * 1024 * 1024) throw new InvalidOperationException("图片文件超过 50 MB，请先裁剪或压缩。");
-            using var stream = File.OpenRead(path);
-            var decoder = BitmapDecoder.Create(stream, BitmapCreateOptions.None, BitmapCacheOption.OnLoad);
-            SetImage(decoder.Frames[0], Path.GetFileName(path));
-        }
-        catch (Exception e) { ShowError(e); }
+            StatusText.Text = "正在读取图片…";
+            var loaded_image = await ImagePreparation.LoadAsync(path, cancellation_token);
+            if (!closing) SetImage(loaded_image, Path.GetFileName(path));
+        }, "读取图片已取消。");
     }
-    private void PasteImage(object sender, RoutedEventArgs e)
+    private async void PasteImage(object sender, RoutedEventArgs e)
     {
+        if (closing || operation is not null) return;
         try
         {
-            if (Clipboard.ContainsImage() && Clipboard.GetImage() is { } source) SetImage(source, "剪贴板截图");
+            if (Clipboard.ContainsImage() && Clipboard.GetImage() is { } source)
+            {
+                source.Freeze();
+                await RunOperationAsync(async cancellation_token =>
+                {
+                    var loaded_image = await ImagePreparation.ResizeAsync(source, cancellation_token);
+                    if (!closing) SetImage(loaded_image, "剪贴板截图");
+                }, "读取图片已取消。");
+            }
             else if (Clipboard.ContainsFileDropList() && Clipboard.GetFileDropList() is { Count: > 0 } files) LoadImage(files[0]!);
             else StatusText.Text = "剪贴板中没有图片，请先截图或复制图片文件。";
         }
         catch (Exception error) { ShowError(error); }
     }
-    private void SetImage(BitmapSource source, string name)
+    private void SetImage(LoadedImage image, string name)
     {
-        if (source.PixelWidth <= 0 || source.PixelHeight <= 0 || (long)source.PixelWidth * source.PixelHeight > 100_000_000)
-            throw new InvalidOperationException("图片尺寸无效或超过一亿像素，请先裁剪。");
-        originalImage = source.Clone(); originalImage.Freeze();
-        var prepared = ImagePreparation.Prepare(originalImage, false, false);
-        imagePng = prepared.Png;
+        // 选图时仅保存缩小且已冻结的位图，识别时才按用户选项编码一次 PNG。
+        originalImage = image.Bitmap;
         PreviewImage.Source = originalImage; EmptyHint.Visibility = Visibility.Collapsed;
-        ImageInfo.Text = $"{name} · {source.PixelWidth} × {source.PixelHeight}";
+        ImageInfo.Text = $"{name} · {image.OriginalWidth} × {image.OriginalHeight}";
         ResultBox.Clear(); ResultInfo.Text = "";
         StatusText.Text = server.IsRunning ? "图片已准备好，可以开始识别。" : "图片已准备好，请启动模型。";
         RefreshControls();
@@ -124,51 +131,71 @@ public partial class MainWindow : Window
     }
     private async void StartServer(object sender, RoutedEventArgs e)
     {
-        if (operation is not null) return;
-        operation = new(); RefreshControls(); StatusText.Text = "正在加载模型，首次启动可能需要几分钟…";
-        try
+        await RunOperationAsync(async cancellation_token =>
         {
+            StatusText.Text = "正在加载模型，首次启动可能需要几分钟…";
             var settings = ReadSettings(); settings.Save();
-            await server.StartAsync(settings, operation.Token);
-            StatusText.Text = "模型已就绪 · 仅监听本机 · 可以开始识别";
-        }
-        catch (OperationCanceledException) { StatusText.Text = "模型加载已取消或超时。"; }
-        catch (Exception error) { ShowError(error); }
-        finally { operation.Dispose(); operation = null; RefreshControls(); }
+            await server.StartAsync(settings, cancellation_token);
+            if (!closing) StatusText.Text = "模型已就绪 · 仅监听本机 · 可以开始识别";
+        }, "模型加载已取消或超时。");
     }
     private async void Recognize(object sender, RoutedEventArgs e)
     {
+        if (closing) return;
         if (operation is not null) { operation.Cancel(); return; }
-        if (imagePng is null || !server.IsRunning) { StatusText.Text = "请先选择图片并启动模型。"; return; }
-        operation = new(); RefreshControls();
-        StatusText.Text = "正在识别… CPU 处理整页图片可能较慢。"; ResultInfo.Text = "";
-        var timer = Stopwatch.StartNew();
-        try
+        if (originalImage is null || !server.IsRunning) { StatusText.Text = "请先选择图片并启动模型。"; return; }
+        await RunOperationAsync(async cancellation_token =>
         {
+            StatusText.Text = "正在识别… CPU 处理整页图片可能较慢。"; ResultInfo.Text = "";
+            var timer = Stopwatch.StartNew();
             OcrMode mode = (OcrMode)ModeBox.SelectedIndex;
-            var input = ImagePreparation.Prepare(originalImage!, PrecisionBox.IsChecked == true, DarkBackgroundBox.IsChecked == true);
+            var input = await ImagePreparation.PrepareAsync(originalImage, PrecisionBox.IsChecked == true,
+                DarkBackgroundBox.IsChecked == true, cancellation_token);
+            cancellation_token.ThrowIfCancellationRequested();
             resultIsFormula = mode == OcrMode.Formula;
-            var result = await new OcrClient(http).RecognizeAsync(server.Port, input.Png, mode, operation.Token);
+            var result = await new OcrClient(http).RecognizeAsync(server.Port, input.Png, mode, cancellation_token);
+            if (closing) return;
             ResultBox.Text = result.Text;
             ResultTabs.SelectedIndex = 0;
             ResultInfo.Text = $"{result.Text.Length} 字符 · {timer.Elapsed.TotalSeconds:F1} 秒";
             StatusText.Text = result.Truncated ? "结果达到输出上限，可能未完整识别。请裁剪图片后重试。" : $"识别完成 · 输入 {input.Width} × {input.Height}" + (input.Inverted ? " · 已转浅色底" : "") + " · 请核对公式符号";
-        }
-        catch (OperationCanceledException) { StatusText.Text = "识别已取消或超时；服务可能仍在结束当前任务。"; }
-        catch (Exception error) { ShowError(error); }
-        finally { operation.Dispose(); operation = null; RefreshControls(); }
+        }, "识别已取消或超时；服务可能仍在结束当前任务。");
     }
-    private void StopServer(object sender, RoutedEventArgs e)
+
+    private async Task RunOperationAsync(Func<CancellationToken, Task> action, string canceled_message)
     {
-        server.Stop(); StatusText.Text = "模型已停止，内存将随进程退出释放。"; RefreshControls();
+        if (closing || operation is not null) return;
+        using var cancellation = new CancellationTokenSource();
+        var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        operation = cancellation;
+        operationCompletion = completion.Task;
+        RefreshControls();
+        try { await action(cancellation.Token); }
+        catch (OperationCanceledException) { if (!closing) StatusText.Text = canceled_message; }
+        catch (Exception error) { ShowError(error); }
+        finally
+        {
+            operation = null;
+            if (!closing) RefreshControls();
+            completion.SetResult();
+        }
+    }
+    private async void StopServer(object sender, RoutedEventArgs e)
+    {
+        await RunOperationAsync(async cancellation_token =>
+        {
+            await server.StopAsync();
+            if (!closing) StatusText.Text = "模型已停止，内存已释放。";
+        }, "停止模型已取消。");
     }
     private void RefreshControls()
     {
+        if (closing) return;
         bool busy = operation is not null;
         SettingsPanel.IsEnabled = !busy && !server.IsRunning;
         StartButton.IsEnabled = !busy && !server.IsRunning;
         StopButton.IsEnabled = !busy && server.IsRunning;
-        RecognizeButton.IsEnabled = busy || (server.IsRunning && imagePng is not null);
+        RecognizeButton.IsEnabled = busy || (server.IsRunning && originalImage is not null);
         RecognizeButton.Content = busy ? "取消任务" : "开始识别";
         OpenButton.IsEnabled = PasteButton.IsEnabled = ModeBox.IsEnabled = PrecisionBox.IsEnabled = DarkBackgroundBox.IsEnabled = !busy;
         BusyBar.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
@@ -188,7 +215,7 @@ public partial class MainWindow : Window
     private void ShowError(Exception error) { if (!closing) StatusText.Text = error.Message; }
     private void ResultChanged(object sender, TextChangedEventArgs e)
     {
-        if (ResultBox is null) return;
+        if (ResultBox is null || closing) return;
         previewTimer.Stop(); previewTimer.Start();
     }
     private async Task InitializePreviewAsync()
@@ -196,6 +223,7 @@ public partial class MainWindow : Window
         try
         {
             var environment = await CoreWebView2Environment.CreateAsync(userDataFolder: Path.Combine(OcrSettings.DataDirectory, "PreviewCache"));
+            if (closing) return;
             await MathPreview.EnsureCoreWebView2Async(environment);
             if (closing) return;
             var core = MathPreview.CoreWebView2;
@@ -212,12 +240,20 @@ public partial class MainWindow : Window
         }
         catch (Exception error)
         {
+            if (closing) return;
             PreviewError.Visibility = Visibility.Visible;
             PreviewError.Text = "排版预览未能启动。请确认已安装 Microsoft Edge WebView2 Runtime；识别原文仍可使用。\n" + error.Message;
         }
     }
-    private async Task UpdatePreviewAsync()
+    private Task UpdatePreviewAsync()
     {
+        if (!previewReady || closing) return previewTask;
+        return previewTask = RenderPreviewAsync(previewTask);
+    }
+
+    private async Task RenderPreviewAsync(Task previous_task)
+    {
+        await previous_task;
         if (!previewReady || closing) return;
         try
         {
@@ -237,9 +273,37 @@ public partial class MainWindow : Window
         if (e.Key == Key.V && Keyboard.Modifiers == ModifierKeys.Control && operation is null && Keyboard.FocusedElement is not System.Windows.Controls.TextBox)
         { PasteImage(sender, e); e.Handled = true; }
     }
-    private void OnClosing(object? sender, CancelEventArgs e)
+    private async void OnClosing(object? sender, CancelEventArgs e)
     {
-        closing = true; previewTimer.Stop(); operation?.Cancel(); server.Dispose(); http.Dispose(); MathPreview.Dispose();
-        try { ReadSettings().Save(); } catch { /* Closing must always release the child process. */ }
+        if (closeReady) return;
+        e.Cancel = true;
+        if (closing) return;
+        closing = true;
+        IsEnabled = false;
+        previewTimer.Stop();
+        operation?.Cancel();
+        // 保持 Dispatcher 运转，等待取消后的续体及 WebView 调用结束，再释放它们使用的资源。
+        try
+        {
+            // 即使没有待处理任务，也必须先退出本轮 Closing 事件，才能再次调用 Close。
+            await Task.Yield();
+            await Task.WhenAll(operationCompletion, previewInitialization, previewTask)
+                .WaitAsync(TimeSpan.FromSeconds(15));
+            await server.StopAsync();
+            server.Dispose();
+            http.Dispose();
+            MathPreview.Dispose();
+            try { ReadSettings().Save(); }
+            catch (Exception error) { Trace.TraceError($"退出时保存设置失败：{error}"); }
+            closeReady = true;
+            Close();
+        }
+        catch (Exception error)
+        {
+            Trace.TraceError($"关闭程序失败：{error}");
+            closing = false;
+            IsEnabled = true;
+            StatusText.Text = "关闭失败，请重试：" + error.Message;
+        }
     }
 }

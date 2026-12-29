@@ -10,6 +10,8 @@ public sealed class ServerController : IDisposable
 {
     private Process? process;
     private readonly HttpClient healthClient = new() { Timeout = TimeSpan.FromSeconds(2) };
+    private CancellationTokenSource? startupCancellation;
+    private Task startupCompletion = Task.CompletedTask;
     public bool IsRunning => process is { HasExited: false };
     public int Port { get; private set; }
     public event Action<string>? Log;
@@ -17,6 +19,7 @@ public sealed class ServerController : IDisposable
 
     public async Task StartAsync(OcrSettings settings, CancellationToken ct)
     {
+        ct.ThrowIfCancellationRequested();
         if (IsRunning) throw new InvalidOperationException("服务已启动，请先停止再修改模型。");
         foreach (var (path, label) in new[] { (settings.ServerPath, "llama-server.exe"), (settings.ModelPath, "OCR 模型"), (settings.ProjectorPath, "视觉投影 mmproj") })
             if (!File.Exists(path)) throw new FileNotFoundException($"找不到{label}：{path}");
@@ -40,6 +43,11 @@ public sealed class ServerController : IDisposable
         foreach (string arg in args) start.ArgumentList.Add(arg);
         process = new Process { StartInfo = start };
         var launchedProcess = process;
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        deadline.CancelAfter(TimeSpan.FromMinutes(5));
+        startupCancellation = deadline;
+        var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        startupCompletion = completion.Task;
         process.EnableRaisingEvents = true;
         process.Exited += (_, _) => { if (ReferenceEquals(process, launchedProcess)) UnexpectedExit?.Invoke(); };
         process.OutputDataReceived += OnLog;
@@ -47,17 +55,16 @@ public sealed class ServerController : IDisposable
         Port = settings.Port;
         try
         {
-            process.Start();
-            process.BeginOutputReadLine(); process.BeginErrorReadLine();
-            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            deadline.CancelAfter(TimeSpan.FromMinutes(5));
+            launchedProcess.Start();
+            launchedProcess.BeginOutputReadLine(); launchedProcess.BeginErrorReadLine();
             while (true)
             {
                 deadline.Token.ThrowIfCancellationRequested();
-                if (process.HasExited) throw new InvalidOperationException($"服务启动失败（退出码 {process.ExitCode}）。请检查日志，确认运行时支持 Qwen3.5 和配套视觉文件。");
+                if (launchedProcess.HasExited) throw new InvalidOperationException($"服务启动失败（退出码 {launchedProcess.ExitCode}）。请检查日志，确认运行时支持 Qwen3.5 和配套视觉文件。");
                 try
                 {
                     using var response = await healthClient.GetAsync($"http://127.0.0.1:{Port}/health", deadline.Token);
+                    deadline.Token.ThrowIfCancellationRequested();
                     if (response.IsSuccessStatusCode) return;
                 }
                 catch (HttpRequestException) { }
@@ -65,12 +72,53 @@ public sealed class ServerController : IDisposable
                 await Task.Delay(500, deadline.Token);
             }
         }
-        catch { Stop(); throw; }
+        catch { await StopProcessAsync(launchedProcess); throw; }
+        finally
+        {
+            startupCancellation = null;
+            completion.SetResult();
+        }
     }
 
     private void OnLog(object sender, DataReceivedEventArgs e)
     {
         if (e.Data is { Length: > 0 }) Log?.Invoke(e.Data.Length > 1500 ? e.Data[..1500] : e.Data);
+    }
+
+    public async Task StopAsync()
+    {
+        // 先结束启动轮询，避免它继续访问已释放的 Process 或健康检查客户端。
+        startupCancellation?.Cancel();
+        await startupCompletion;
+        var stopped_process = process;
+        if (stopped_process is not null) await StopProcessAsync(stopped_process);
+    }
+
+    private async Task StopProcessAsync(Process stopped_process)
+    {
+        bool has_stopped = false;
+        try
+        {
+            // Start 失败时 Process 尚未关联系统进程，无需执行终止操作。
+            try { _ = stopped_process.Id; }
+            catch (InvalidOperationException) { has_stopped = true; return; }
+            if (!stopped_process.HasExited)
+            {
+                stopped_process.Kill(entireProcessTree: true);
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                await stopped_process.WaitForExitAsync(timeout.Token);
+            }
+            has_stopped = true;
+        }
+        finally
+        {
+            // 终止失败时保留句柄，让调用者能够重试，并且不误报已经停止。
+            if (has_stopped)
+            {
+                if (ReferenceEquals(process, stopped_process)) process = null;
+                stopped_process.Dispose();
+            }
+        }
     }
 
     public void Stop()
