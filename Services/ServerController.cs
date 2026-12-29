@@ -12,6 +12,7 @@ public sealed class ServerController : IDisposable
     private readonly HttpClient healthClient = new() { Timeout = TimeSpan.FromSeconds(2) };
     private CancellationTokenSource? startupCancellation;
     private Task startupCompletion = Task.CompletedTask;
+    private bool startupStopRequested;
     public bool IsRunning => process is { HasExited: false };
     public int Port { get; private set; }
     public event Action<string>? Log;
@@ -46,6 +47,7 @@ public sealed class ServerController : IDisposable
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
         deadline.CancelAfter(TimeSpan.FromMinutes(5));
         startupCancellation = deadline;
+        startupStopRequested = false;
         var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         startupCompletion = completion.Task;
         process.EnableRaisingEvents = true;
@@ -72,6 +74,11 @@ public sealed class ServerController : IDisposable
                 await Task.Delay(500, deadline.Token);
             }
         }
+        catch (OperationCanceledException error) when (!ct.IsCancellationRequested && !startupStopRequested)
+        {
+            await StopProcessAsync(launchedProcess);
+            throw new TimeoutException("模型加载超时（5 分钟），请检查模型与运行时。", error);
+        }
         catch { await StopProcessAsync(launchedProcess); throw; }
         finally
         {
@@ -88,6 +95,7 @@ public sealed class ServerController : IDisposable
     public async Task StopAsync()
     {
         // 先结束启动轮询，避免它继续访问已释放的 Process 或健康检查客户端。
+        startupStopRequested = true;
         startupCancellation?.Cancel();
         await startupCompletion;
         var stopped_process = process;

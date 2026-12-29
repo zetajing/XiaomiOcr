@@ -63,6 +63,35 @@ if (args.Length >= 2 && args[0] == "--compare")
     return;
 }
 
+string log_directory = Path.Combine(Path.GetTempPath(), "XiaomiOcr-log-check-" + Guid.NewGuid());
+try
+{
+    var log = new LocalLog(log_directory, 1024, 2);
+    Require(log.Write("用户取消识别"), "Information log failed");
+    string log_path = Path.Combine(log_directory, "application.log");
+    string first_entry = File.ReadAllText(log_path);
+    Require(first_entry.Contains("[INFO]") && !first_entry.Contains("[ERROR]"), "Cancellation must not be logged as a fault");
+    Require(DateTimeOffset.TryParse(first_entry.Split(' ')[0], out _), "Log timestamp/offset missing");
+    try { throw new InvalidOperationException("outer failure", new IOException("inner failure")); }
+    catch (Exception error) { Require(log.Write("识别失败", error), "Exception log failed"); }
+    string error_entry = File.ReadAllText(log_path);
+    Require(error_entry.Contains("outer failure") && error_entry.Contains("inner failure")
+        && error_entry.Contains("Program."), "Exception chain or stack trace missing");
+    Parallel.For(0, 80, index => Require(log.Write("并发日志 " + index + new string('x', 80)), "Concurrent log failed"));
+    Require(Directory.GetFiles(log_directory, "application.log*").Length == 3, "Log backups are not bounded");
+    Require(Directory.GetFiles(log_directory, "application.log*").All(path => new FileInfo(path).Length <= 1024),
+        "Normal log entries exceeded rotation size");
+    string settings_path = Path.Combine(log_directory, "settings.json");
+    Require(OcrSettings.Load(settings_path, log).Port == 8091, "Missing configuration must use defaults");
+    File.WriteAllText(settings_path, "{broken json");
+    Require(OcrSettings.Load(settings_path, log).Port == 8091, "Corrupt configuration must use defaults");
+    Require(File.ReadAllText(log_path).Contains("读取配置失败"), "Configuration error was silently swallowed");
+    var unavailable_log = new LocalLog(settings_path);
+    Require(!unavailable_log.Write("测试日志不可写"), "Logging failure must be reported without throwing");
+}
+finally { if (Directory.Exists(log_directory)) Directory.Delete(log_directory, true); }
+Console.WriteLine("PASS: log timestamp, cancellation severity, exception chain/stack, concurrent rotation, config recovery, logging failure");
+
 var mathParts = MathText.Split(@"正文\[\frac{1}{\sqrt{2\pi\sigma^2}}\]说明\((f*g)(z)\)");
 Require(mathParts.Count == 4 && mathParts.Count(p => p.IsMath) == 2, "Mixed text/math boundaries were lost");
 Require(mathParts[3].Text == "(f*g)(z)", "Preview must not change recognized formula semantics");

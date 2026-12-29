@@ -143,7 +143,7 @@ public partial class MainWindow : Window
             await server.StartAsync(settings, cancellation_token);
             ocrClient.ConfirmServerRestarted();
             if (!closing) StatusText.Text = "模型已就绪 · 仅监听本机 · 可以开始识别";
-        }, "模型加载已取消或超时。");
+        }, "模型加载已取消。");
     }
     private async void Recognize(object sender, RoutedEventArgs e)
     {
@@ -170,7 +170,7 @@ public partial class MainWindow : Window
             ResultTabs.SelectedIndex = 0;
             ResultInfo.Text = $"{result.Text.Length} 字符 · {timer.Elapsed.TotalSeconds:F1} 秒";
             StatusText.Text = result.Truncated ? "结果达到输出上限，可能未完整识别。请裁剪图片后重试。" : $"识别完成 · 输入 {input.Width} × {input.Height}" + (input.Inverted ? " · 已转浅色底" : "") + " · 请核对公式符号";
-        }, "识别已取消或超时。");
+        }, "识别已取消。");
     }
 
     private void CancelOperation()
@@ -181,7 +181,8 @@ public partial class MainWindow : Window
         RefreshControls();
     }
 
-    private async Task RunOperationAsync(Func<CancellationToken, Task> action, string canceled_message)
+    private async Task RunOperationAsync(Func<CancellationToken, Task> action, string canceled_message,
+        [System.Runtime.CompilerServices.CallerMemberName] string operation_name = "")
     {
         if (closing || operation is not null) return;
         using var cancellation = new CancellationTokenSource();
@@ -190,11 +191,20 @@ public partial class MainWindow : Window
         operationCompletion = completion.Task;
         RefreshControls();
         try { await action(cancellation.Token); }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException error)
         {
-            if (!closing) StatusText.Text = canceled_message + GetRestartHint();
+            if (cancellation.IsCancellationRequested)
+            {
+                LocalLog.Default.Write(operation_name + (closing ? "：关闭窗口时取消" : "：用户取消"));
+                if (!closing) StatusText.Text = canceled_message + GetRestartHint();
+            }
+            else
+            {
+                LocalLog.Default.Write(operation_name + "：操作超时", error);
+                if (!closing) StatusText.Text = "操作超时，请查看本地日志。" + GetRestartHint();
+            }
         }
-        catch (Exception error) { ShowError(error); }
+        catch (Exception error) { ShowError(error, operation_name); }
         finally
         {
             operation = null;
@@ -242,7 +252,14 @@ public partial class MainWindow : Window
     private string GetRestartHint() => ocrClient.NeedsServerRestart
         ? " 后端状态未确认，请停止模型后重新启动。" : "";
 
-    private void ShowError(Exception error) { if (!closing) StatusText.Text = error.Message + GetRestartHint(); }
+    private void ShowError(Exception error,
+        [System.Runtime.CompilerServices.CallerMemberName] string operation_name = "")
+    {
+        bool has_logged = LocalLog.Default.Write(operation_name, error);
+        if (!closing)
+            StatusText.Text = error.Message + GetRestartHint()
+                + (has_logged ? " 详细错误已写入本地日志。" : " 本地日志写入失败，请检查磁盘空间或目录权限。");
+    }
     private void ResultChanged(object sender, TextChangedEventArgs e)
     {
         if (ResultBox is null || closing) return;
@@ -270,6 +287,7 @@ public partial class MainWindow : Window
         }
         catch (Exception error)
         {
+            LocalLog.Default.Write("初始化排版预览失败", error);
             if (closing) return;
             PreviewError.Visibility = Visibility.Visible;
             PreviewError.Text = "排版预览未能启动。请确认已安装 Microsoft Edge WebView2 Runtime；识别原文仍可使用。\n" + error.Message;
@@ -292,6 +310,7 @@ public partial class MainWindow : Window
         }
         catch (Exception error)
         {
+            LocalLog.Default.Write("更新排版预览失败", error);
             if (closing) return;
             PreviewError.Text = "排版未完成，请查看原文：" + error.Message;
             PreviewError.Visibility = Visibility.Visible;
@@ -324,13 +343,13 @@ public partial class MainWindow : Window
             http.Dispose();
             MathPreview.Dispose();
             try { ReadSettings().Save(); }
-            catch (Exception error) { Trace.TraceError($"退出时保存设置失败：{error}"); }
+            catch (Exception error) { LocalLog.Default.Write("退出时保存设置失败", error); }
             closeReady = true;
             Close();
         }
         catch (Exception error)
         {
-            Trace.TraceError($"关闭程序失败：{error}");
+            LocalLog.Default.Write("关闭程序失败", error);
             closing = false;
             IsEnabled = true;
             StatusText.Text = "关闭失败，请重试：" + error.Message;

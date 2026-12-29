@@ -16,9 +16,23 @@ public sealed class OcrSettings
     public static string SettingsPath => Path.Combine(DataDirectory, "settings.json");
 
     public static OcrSettings Load()
+        => Load(SettingsPath, LocalLog.Default);
+
+    internal static OcrSettings Load(string settings_path, LocalLog log)
     {
-        try { return JsonSerializer.Deserialize<OcrSettings>(File.ReadAllText(SettingsPath)) ?? new(); }
-        catch (Exception e) when (e is IOException or JsonException or UnauthorizedAccessException) { return new(); }
+        try
+        {
+            return JsonSerializer.Deserialize<OcrSettings>(File.ReadAllText(settings_path))
+                ?? throw new JsonException("配置文件内容为 null。");
+        }
+        // 首次运行尚无配置是正常情况；已有配置损坏或无法访问时保留完整异常。
+        catch (FileNotFoundException) { return new(); }
+        catch (DirectoryNotFoundException) { return new(); }
+        catch (Exception error) when (error is IOException or JsonException or UnauthorizedAccessException)
+        {
+            log.Write("读取配置失败，使用默认设置", error);
+            return new();
+        }
     }
 
     public void Save()
