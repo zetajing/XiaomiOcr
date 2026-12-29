@@ -318,8 +318,9 @@ public partial class MainWindow : Window
         if (!previewReady || closing) return;
         try
         {
-            string parts = JsonSerializer.Serialize(MathText.Split(ResultBox.Text, resultIsFormula));
-            await MathPreview.CoreWebView2.ExecuteScriptAsync("window.showResult(" + parts + ");");
+            string text = JsonSerializer.Serialize(ResultBox.Text);
+            await MathPreview.CoreWebView2.ExecuteScriptAsync("window.showDocument(" + text + ","
+                + (resultIsFormula ? "true" : "false") + ");");
         }
         catch (Exception error)
         {

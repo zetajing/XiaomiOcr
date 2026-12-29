@@ -47,9 +47,9 @@ dotnet run --project .\XiaomiOcr.csproj
 
 精细识别会放大小图、添加留白，并将输入尺寸对齐到 32 像素。深色底处理仅在图像主要为灰黑背景时反色，可关闭进行对比。原图预览不变，长边按 2048 像素限制，输出包含额外留白。放大不能恢复源图缺失的细节，密集公式尽量使用原始高分辨率图，避免对网页缩略图再次截图。WebP 依赖系统解码器；动画或多页图片只识别第一帧。
 
-默认上下文 16384 token，输出上限 4096 token；达到输出上限时界面会提示。使用原版文字 / 文档任务提示词、增加符号位置约束的公式提示词、贪心生成并关闭 thinking。表格的 OTSL 是结构标记，目前预览不渲染表格和全部 Markdown 语法。首次加载和整页 CPU 推理可能较慢，加载及单次识别超时均为 5 分钟。
+默认上下文 16384 token，输出上限 4096 token；达到输出上限时界面会提示。使用原版文字 / 文档任务提示词、增加符号位置约束的公式提示词、贪心生成并关闭 thinking。预览支持 Markdown 标题、段落、列表、引用、加粗、代码块和管道表格，以及 OTSL 表格的跨行、跨列合并和单元格内公式；异常表格或公式保留原文并提示。OTSL 每行须有 `<nl>`，不完整或不规则的合并结构不会被猜测补齐。首次加载和整页 CPU 推理可能较慢，加载及单次识别超时均为 5 分钟。
 
-预览使用本地打包的 KaTeX 0.19.1 和 Microsoft Edge WebView2 Runtime，不访问在线渲染服务；预览不允许运行识别文本中的 HTML 或脚本。若电脑缺少 [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)，原文识别仍可用。
+预览使用本地打包的 Marked 18.4.5、KaTeX 0.19.1 和 Microsoft Edge WebView2 Runtime，不访问在线渲染服务。仅将 Markdown 分词结果转换为受控 DOM；原始 HTML 和图片作为文字显示，链接只显示标签文字，避免加载外部内容或执行脚本。“原文 / LaTeX”及复制、导出继续保留识别原文。Marked 的许可证随资源保留。若电脑缺少 [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)，原文识别仍可用。
 
 识别请求发出后，如果取消、超时或连接中断，后端可能仍在推理。程序会提示“后端状态未确认”并禁用再次识别；请点击“停止模型”，再点击“启动模型”，成功启动后恢复识别。发送请求前取消（例如图片准备阶段）无需重启。退出窗口时程序会结束自己启动的服务进程，不会结束其他 llama-server 实例。应用拒绝占用已有本机端口。
 
@@ -63,6 +63,8 @@ dotnet run --project .\XiaomiOcr.csproj
 dotnet build .\XiaomiOcr.csproj -c Release
 dotnet run --project .\checks\XiaomiOcr.Checks.csproj -c Release
 node .\checks\Verify-Math.cjs
+npm ci --prefix .\checks --ignore-scripts
+node .\checks\Verify-Preview.cjs
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\Publish.ps1
 ```
 

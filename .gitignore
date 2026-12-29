@@ -22,6 +22,7 @@
 *.bak
 Thumbs.db
 .DS_Store
+node_modules/
 
 # Local environment secrets
 .env
