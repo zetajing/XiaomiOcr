@@ -51,7 +51,7 @@ dotnet run --project .\XiaomiOcr.csproj
 
 预览使用本地打包的 KaTeX 0.19.1 和 Microsoft Edge WebView2 Runtime，不访问在线渲染服务；预览不允许运行识别文本中的 HTML 或脚本。若电脑缺少 [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)，原文识别仍可用。
 
-取消请求后后端可能仍在结束推理；若持续占用，可以停止模型再启动。退出窗口时程序会结束自己启动的服务进程，不会结束其他 llama-server 实例。应用拒绝占用已有本机端口。
+识别请求发出后，如果取消、超时或连接中断，后端可能仍在推理。程序会提示“后端状态未确认”并禁用再次识别；请点击“停止模型”，再点击“启动模型”，成功启动后恢复识别。发送请求前取消（例如图片准备阶段）无需重启。退出窗口时程序会结束自己启动的服务进程，不会结束其他 llama-server 实例。应用拒绝占用已有本机端口。
 
 ## 检查与发布
 

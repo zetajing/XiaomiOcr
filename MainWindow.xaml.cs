@@ -18,6 +18,7 @@ public partial class MainWindow : Window
 {
     private readonly ServerController server = new();
     private readonly HttpClient http = new() { Timeout = TimeSpan.FromMinutes(5) };
+    private readonly OcrClient ocrClient;
     private CancellationTokenSource? operation;
     private Task operationCompletion = Task.CompletedTask;
     private Task previewInitialization = Task.CompletedTask;
@@ -31,6 +32,7 @@ public partial class MainWindow : Window
 
     public MainWindow()
     {
+        ocrClient = new OcrClient(http);
         InitializeComponent();
         var settings = OcrSettings.Load();
         ServerPathBox.Text = settings.ServerPath; ModelPathBox.Text = settings.ModelPath;
@@ -118,7 +120,10 @@ public partial class MainWindow : Window
         PreviewImage.Source = originalImage; EmptyHint.Visibility = Visibility.Collapsed;
         ImageInfo.Text = $"{name} · {image.OriginalWidth} × {image.OriginalHeight}";
         ResultBox.Clear(); ResultInfo.Text = "";
-        StatusText.Text = server.IsRunning ? "图片已准备好，可以开始识别。" : "图片已准备好，请启动模型。";
+        if (ocrClient.NeedsServerRestart && server.IsRunning)
+            StatusText.Text = "图片已准备好；后端状态未确认，请停止模型后重新启动。";
+        else
+            StatusText.Text = server.IsRunning ? "图片已准备好，可以开始识别。" : "图片已准备好，请启动模型。";
         RefreshControls();
     }
     private void OnDragOver(object sender, DragEventArgs e)
@@ -136,13 +141,19 @@ public partial class MainWindow : Window
             StatusText.Text = "正在加载模型，首次启动可能需要几分钟…";
             var settings = ReadSettings(); settings.Save();
             await server.StartAsync(settings, cancellation_token);
+            ocrClient.ConfirmServerRestarted();
             if (!closing) StatusText.Text = "模型已就绪 · 仅监听本机 · 可以开始识别";
         }, "模型加载已取消或超时。");
     }
     private async void Recognize(object sender, RoutedEventArgs e)
     {
         if (closing) return;
-        if (operation is not null) { operation.Cancel(); return; }
+        if (operation is not null) { CancelOperation(); return; }
+        if (ocrClient.NeedsServerRestart && server.IsRunning)
+        {
+            StatusText.Text = "后端状态未确认，请停止模型后重新启动。";
+            return;
+        }
         if (originalImage is null || !server.IsRunning) { StatusText.Text = "请先选择图片并启动模型。"; return; }
         await RunOperationAsync(async cancellation_token =>
         {
@@ -153,13 +164,21 @@ public partial class MainWindow : Window
                 DarkBackgroundBox.IsChecked == true, cancellation_token);
             cancellation_token.ThrowIfCancellationRequested();
             resultIsFormula = mode == OcrMode.Formula;
-            var result = await new OcrClient(http).RecognizeAsync(server.Port, input.Png, mode, cancellation_token);
+            var result = await ocrClient.RecognizeAsync(server.Port, input.Png, mode, cancellation_token);
             if (closing) return;
             ResultBox.Text = result.Text;
             ResultTabs.SelectedIndex = 0;
             ResultInfo.Text = $"{result.Text.Length} 字符 · {timer.Elapsed.TotalSeconds:F1} 秒";
             StatusText.Text = result.Truncated ? "结果达到输出上限，可能未完整识别。请裁剪图片后重试。" : $"识别完成 · 输入 {input.Width} × {input.Height}" + (input.Inverted ? " · 已转浅色底" : "") + " · 请核对公式符号";
-        }, "识别已取消或超时；服务可能仍在结束当前任务。");
+        }, "识别已取消或超时。");
+    }
+
+    private void CancelOperation()
+    {
+        if (operation is null) return;
+        operation.Cancel();
+        if (!closing) StatusText.Text = "正在结束当前请求，请稍候…";
+        RefreshControls();
     }
 
     private async Task RunOperationAsync(Func<CancellationToken, Task> action, string canceled_message)
@@ -171,7 +190,10 @@ public partial class MainWindow : Window
         operationCompletion = completion.Task;
         RefreshControls();
         try { await action(cancellation.Token); }
-        catch (OperationCanceledException) { if (!closing) StatusText.Text = canceled_message; }
+        catch (OperationCanceledException)
+        {
+            if (!closing) StatusText.Text = canceled_message + GetRestartHint();
+        }
         catch (Exception error) { ShowError(error); }
         finally
         {
@@ -195,8 +217,13 @@ public partial class MainWindow : Window
         SettingsPanel.IsEnabled = !busy && !server.IsRunning;
         StartButton.IsEnabled = !busy && !server.IsRunning;
         StopButton.IsEnabled = !busy && server.IsRunning;
-        RecognizeButton.IsEnabled = busy || (server.IsRunning && originalImage is not null);
-        RecognizeButton.Content = busy ? "取消任务" : "开始识别";
+        bool is_canceling = operation?.IsCancellationRequested == true;
+        RecognizeButton.IsEnabled = busy ? !is_canceling
+            : server.IsRunning && originalImage is not null && !ocrClient.NeedsServerRestart;
+        if (is_canceling) RecognizeButton.Content = "正在结束任务…";
+        else if (busy) RecognizeButton.Content = "取消任务";
+        else if (ocrClient.NeedsServerRestart && server.IsRunning) RecognizeButton.Content = "等待停止模型";
+        else RecognizeButton.Content = "开始识别";
         OpenButton.IsEnabled = PasteButton.IsEnabled = ModeBox.IsEnabled = PrecisionBox.IsEnabled = DarkBackgroundBox.IsEnabled = !busy;
         BusyBar.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
     }
@@ -212,7 +239,10 @@ public partial class MainWindow : Window
         try { if (dialog.ShowDialog() == true) { File.WriteAllText(dialog.FileName, ResultBox.Text, new System.Text.UTF8Encoding(false)); StatusText.Text = "文件已导出。"; } }
         catch (Exception error) { ShowError(error); }
     }
-    private void ShowError(Exception error) { if (!closing) StatusText.Text = error.Message; }
+    private string GetRestartHint() => ocrClient.NeedsServerRestart
+        ? " 后端状态未确认，请停止模型后重新启动。" : "";
+
+    private void ShowError(Exception error) { if (!closing) StatusText.Text = error.Message + GetRestartHint(); }
     private void ResultChanged(object sender, TextChangedEventArgs e)
     {
         if (ResultBox is null || closing) return;
@@ -269,7 +299,7 @@ public partial class MainWindow : Window
     }
     private void OnKeyDown(object sender, KeyEventArgs e)
     {
-        if (e.Key == Key.Escape) operation?.Cancel();
+        if (e.Key == Key.Escape) CancelOperation();
         if (e.Key == Key.V && Keyboard.Modifiers == ModifierKeys.Control && operation is null && Keyboard.FocusedElement is not System.Windows.Controls.TextBox)
         { PasteImage(sender, e); e.Handled = true; }
     }

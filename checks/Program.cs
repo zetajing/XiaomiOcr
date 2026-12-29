@@ -211,16 +211,77 @@ catch (InvalidOperationException e) { Require(e.Message.Contains("未返回"), "
 using var canceled = new CancellationTokenSource(); canceled.Cancel();
 try { await client.RecognizeAsync(8091, [1], false, canceled.Token); throw new Exception("Cancellation was ignored"); }
 catch (OperationCanceledException) { }
+Require(!client.NeedsServerRestart, "Cancellation before sending must not require restart");
 Console.WriteLine("PASS: image payload, task modes, Unicode, truncation, HTTP failures, malformed/empty results, cancellation");
+
+using (var pending_handler = new PendingRequestHandler())
+using (var pending_http = new HttpClient(pending_handler))
+using (var request_cancellation = new CancellationTokenSource())
+{
+    var pending_client = new OcrClient(pending_http);
+    Task<OcrResult> pending_request = pending_client.RecognizeAsync(8091, [1], false, request_cancellation.Token);
+    Require(pending_handler.CallCount == 1, "Expected an in-flight request");
+    request_cancellation.Cancel();
+    try { await pending_request; throw new Exception("In-flight cancellation was ignored"); }
+    catch (OperationCanceledException) { }
+    Require(pending_client.NeedsServerRestart && !pending_handler.BackendCompletion.Task.IsCompleted,
+        "Canceled HTTP request must not imply backend completion");
+    try
+    {
+        await pending_client.RecognizeAsync(8091, [2], false, default);
+        throw new Exception("A second request was accepted while backend state was uncertain");
+    }
+    catch (InvalidOperationException) { }
+    Require(pending_handler.CallCount == 1, "Blocked retry must not reach the server");
+    pending_handler.BackendCompletion.SetResult("""{"choices":[{"message":{"content":"重启后识别成功"},"finish_reason":"stop"}]}""");
+    Require(pending_client.NeedsServerRestart, "Completing old work must not silently clear the recovery requirement");
+    pending_client.ConfirmServerRestarted();
+    var recovered_result = await pending_client.RecognizeAsync(8091, [3], false, default);
+    Require(recovered_result.Text == "重启后识别成功" && pending_handler.CallCount == 2,
+        "New server session must permit recognition again");
+}
+
+foreach (Exception failure in new Exception[] { new TaskCanceledException("simulated timeout"),
+    new HttpRequestException("simulated connection loss") })
+{
+    using var failure_handler = new StubHandler { Failure = failure };
+    using var failure_http = new HttpClient(failure_handler);
+    var failure_client = new OcrClient(failure_http);
+    try
+    {
+        await failure_client.RecognizeAsync(8091, [1], false, default);
+        throw new Exception("Transport failure was ignored");
+    }
+    catch (Exception error) when (error is OperationCanceledException or HttpRequestException) { }
+    Require(failure_client.NeedsServerRestart, "Timeout/connection loss must require server recovery");
+}
+Console.WriteLine("PASS: in-flight cancellation, blocked duplicate request, restart recovery, timeout and connection loss");
+
+sealed class PendingRequestHandler : HttpMessageHandler
+{
+    public int CallCount { get; private set; }
+    public TaskCompletionSource<string> BackendCompletion { get; } =
+        new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+    {
+        CallCount++;
+        // 仅取消客户端等待，模拟后端仍在推理的情况。
+        string response = await BackendCompletion.Task.WaitAsync(ct);
+        return new(HttpStatusCode.OK) { Content = new StringContent(response, Encoding.UTF8, "application/json") };
+    }
+}
 
 sealed class StubHandler : HttpMessageHandler
 {
+    public Exception? Failure;
     public string Reply = "";
     public string? Body, Url;
     public HttpStatusCode Status = HttpStatusCode.OK;
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
+        if (Failure is not null) throw Failure;
         Url = request.RequestUri!.ToString(); Body = await request.Content!.ReadAsStringAsync(ct);
         return new(Status) { Content = new StringContent(Reply, Encoding.UTF8, "application/json") };
     }
