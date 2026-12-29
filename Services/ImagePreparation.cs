@@ -88,35 +88,54 @@ public static class ImagePreparation
         return new WriteableBitmap(resized);
     }
 
+    private static bool ShouldInvert(BitmapSource bitmap, CancellationToken cancellation_token)
+    {
+        // 保留原采样位置和阈值。普通浅色图片只需要一行缓冲区。
+        int width = bitmap.PixelWidth, height = bitmap.PixelHeight;
+        int stride = checked(width * 4);
+        byte[] row = new byte[stride];
+        int dark = 0, gray = 0, samples = 0;
+        for (int y = 0; y < height; y += Math.Max(1, height / 80))
+        {
+            cancellation_token.ThrowIfCancellationRequested();
+            bitmap.CopyPixels(new Int32Rect(0, y, width, 1), row, stride, 0);
+            for (int x = 0; x < width; x += Math.Max(1, width / 80))
+            {
+                int offset = x * 4;
+                if (row[offset + 3] < 128) continue;
+                int blue = row[offset], green = row[offset + 1], red = row[offset + 2];
+                samples++;
+                if ((red + green + blue) / 3 < 90) dark++;
+                if (Math.Max(red, Math.Max(green, blue)) - Math.Min(red, Math.Min(green, blue)) < 35) gray++;
+            }
+        }
+        return samples > 0 && dark > samples * .65 && gray > samples * .85;
+    }
+
     public static PreparedImage Prepare(BitmapSource source, bool precision, bool normalizeDark,
         CancellationToken cancellation_token = default)
     {
         cancellation_token.ThrowIfCancellationRequested();
         source = Resize(source);
         int width = source.PixelWidth, height = source.PixelHeight;
-        var converted = new FormatConvertedBitmap(source, PixelFormats.Bgra32, null, 0);
-        int stride = checked(width * 4);
-        byte[] pixels = new byte[checked(stride * height)];
-        converted.CopyPixels(pixels, stride, 0);
-        cancellation_token.ThrowIfCancellationRequested();
-        int dark = 0, gray = 0, samples = 0;
-        for (int y = 0; y < height; y += Math.Max(1, height / 80))
-        for (int x = 0; x < width; x += Math.Max(1, width / 80))
-        {
-            int p = y * stride + x * 4;
-            int b = pixels[p], g = pixels[p + 1], r = pixels[p + 2], a = pixels[p + 3];
-            if (a < 128) continue;
-            samples++;
-            if ((r + g + b) / 3 < 90) dark++;
-            if (Math.Max(r, Math.Max(g, b)) - Math.Min(r, Math.Min(g, b)) < 35) gray++;
-        }
-        bool invert = normalizeDark && samples > 0 && dark > samples * .65 && gray > samples * .85;
+        BitmapSource bitmap = source;
+        if (source.Format != PixelFormats.Bgra32)
+            bitmap = new FormatConvertedBitmap(source, PixelFormats.Bgra32, null, 0);
+        bool invert = normalizeDark && ShouldInvert(bitmap, cancellation_token);
         if (invert)
         {
-            for (int p = 0; p < pixels.Length; p += 4)
-            { pixels[p] = (byte)(255 - pixels[p]); pixels[p + 1] = (byte)(255 - pixels[p + 1]); pixels[p + 2] = (byte)(255 - pixels[p + 2]); }
+            int stride = checked(width * 4);
+            byte[] pixels = new byte[checked(stride * height)];
+            bitmap.CopyPixels(pixels, stride, 0);
+            for (int offset = 0; offset < pixels.Length; offset += 4)
+            {
+                pixels[offset] ^= 255;
+                pixels[offset + 1] ^= 255;
+                pixels[offset + 2] ^= 255;
+            }
+            bitmap = BitmapSource.Create(width, height, 96, 96, PixelFormats.Bgra32, null, pixels, stride);
         }
-        var bitmap = BitmapSource.Create(width, height, 96, 96, PixelFormats.Bgra32, null, pixels, stride);
+        cancellation_token.ThrowIfCancellationRequested();
         // 小截图可放大以增加视觉输入细节，但插值无法恢复原图缺失的信息。
         double scale = precision ? Math.Max(1, Math.Sqrt(1_048_576.0 / ((double)width * height))) : 1;
         scale = Math.Min(scale, (double)MAX_IMAGE_SIDE / Math.Max(width, height));

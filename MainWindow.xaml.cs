@@ -170,20 +170,56 @@ public partial class MainWindow : Window
         if (originalImage is null || !server.IsRunning) { StatusText.Text = "请先选择图片并启动模型。"; return; }
         await RunOperationAsync(async cancellation_token =>
         {
-            StatusText.Text = "正在识别… CPU 处理整页图片可能较慢。"; ResultInfo.Text = "";
+            StatusText.Text = "正在识别… CPU 处理整页图片可能较慢。";
             var timer = Stopwatch.StartNew();
             OcrMode mode = (OcrMode)ModeBox.SelectedIndex;
             var input = await ImagePreparation.PrepareAsync(originalImage, PrecisionBox.IsChecked == true,
                 DarkBackgroundBox.IsChecked == true, cancellation_token);
             cancellation_token.ThrowIfCancellationRequested();
-            resultIsFormula = mode == OcrMode.Formula;
-            var result = await ocrClient.RecognizeAsync(server.Port, input.Png, mode, cancellation_token);
+            var result = await RecognizeWithProgressAsync(input, mode, cancellation_token);
             if (closing) return;
+            resultIsFormula = mode == OcrMode.Formula;
             ResultBox.Text = result.Text;
             ResultTabs.SelectedIndex = 0;
             ResultInfo.Text = $"{result.Text.Length} 字符 · {timer.Elapsed.TotalSeconds:F1} 秒";
             StatusText.Text = result.Truncated ? "结果达到输出上限，可能未完整识别。请裁剪图片后重试。" : $"识别完成 · 输入 {input.Width} × {input.Height}" + (input.Inverted ? " · 已转浅色底" : "") + " · 请核对公式符号";
         }, "识别已取消。");
+    }
+
+    private async Task<OcrResult> RecognizeWithProgressAsync(PreparedImage input, OcrMode mode,
+        CancellationToken cancellation_token)
+    {
+        // 临时显示原文，识别成功后才替换可编辑结果并触发排版。
+        ResultTabs.Visibility = Visibility.Collapsed;
+        StreamingText.Visibility = Visibility.Visible;
+        CopyButton.IsEnabled = ExportButton.IsEnabled = false;
+        bool is_active = true;
+        int received = 0;
+        string previous_info = ResultInfo.Text;
+        ResultInfo.Text = "正在处理图片…";
+        var progress = new Progress<string>(chunk =>
+        {
+            if (!is_active || closing || cancellation_token.IsCancellationRequested) return;
+            StreamingText.AppendText(chunk);
+            StreamingText.ScrollToEnd();
+            received += chunk.Length;
+            ResultInfo.Text = $"已收到 {received} 字符";
+            StatusText.Text = "正在识别，完成后自动排版…";
+        });
+        try
+        {
+            return await ocrClient.RecognizeAsync(server.Port, input.Png, mode, cancellation_token, progress);
+        }
+        finally
+        {
+            // 已经排入 Dispatcher 的进度回调可能晚于任务结束。
+            is_active = false;
+            StreamingText.Clear();
+            StreamingText.Visibility = Visibility.Collapsed;
+            ResultTabs.Visibility = Visibility.Visible;
+            ResultInfo.Text = previous_info;
+            CopyButton.IsEnabled = ExportButton.IsEnabled = true;
+        }
     }
 
     private void CancelOperation()

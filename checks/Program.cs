@@ -136,6 +136,13 @@ OnSta(() =>
     Require(enhanced.Inverted && enhanced.Width >= 1400 && enhanced.Height >= 700, "Small dark screenshot preparation failed");
     Require(enhanced.Width % 32 == 0 && enhanced.Height % 32 == 0, "Prepared dimensions must align with vision patches");
     Require(!ImagePreparation.Prepare(dark,true,false).Inverted, "User must be able to disable background inversion");
+    // 透明的黑色像素不应触发反色，浅色图片启用检测后输出应保持一致。
+    Array.Clear(pixels);
+    Array.Fill(pixels, (byte)255, 0, 457 * 4);
+    var light = BitmapSource.Create(457, 212, 144, 144, PixelFormats.Bgra32, null, pixels, 457 * 4);
+    var detected = ImagePreparation.Prepare(light, false, true);
+    Require(!detected.Inverted && detected.Png.SequenceEqual(ImagePreparation.Prepare(light, false, false).Png),
+        "Transparent background changed light image output");
     return true;
 });
 if (File.Exists("checks/dense-equations-document-precision-q6.txt"))
@@ -315,6 +322,57 @@ foreach (Exception failure in new Exception[] { new TaskCanceledException("simul
 }
 Console.WriteLine("PASS: in-flight cancellation, blocked duplicate request, restart recovery, timeout and connection loss");
 
+var stream_handler = new StubHandler { MediaType = "text/event-stream" };
+using var stream_http = new HttpClient(stream_handler);
+var stream_client = new OcrClient(stream_http);
+var progress = new TextProgress();
+stream_handler.Reply = """
+    data: {"choices":[{"delta":{"role":"assistant"},"finish_reason":null}]}
+
+    data: {"choices":[{"delta":{"content":"中文"},"finish_reason":null}]}
+
+    data: {"choices":[{"delta":{"content":"\n$\\alpha$"},"finish_reason":null}]}
+
+    data: {"choices":[{"delta":{},"finish_reason":"length"}]}
+
+    data: [DONE]
+    """;
+var streamed = await stream_client.RecognizeAsync(8091, [251, 255], OcrMode.Document, default, progress);
+Require(streamed.Text == "中文\n$\\alpha$" && streamed.Truncated && progress.First == "中文",
+    "Streaming must report the first text immediately and retain every formula and the length limit");
+using (var request = JsonDocument.Parse(stream_handler.Body!))
+{
+    var root = request.RootElement;
+    var image_url = root.GetProperty("messages")[0].GetProperty("content")[0].GetProperty("image_url");
+    Require(root.GetProperty("stream").GetBoolean() && image_url.GetProperty("url").GetString() == "data:image/png;base64,+/8=",
+        "Streaming flag or padded Base64 image encoding changed");
+}
+foreach (string incomplete in new[] { "data: {", """data: {"choices":[{"delta":{"content":"部分"}}]}""" })
+{
+    stream_handler.Reply = incomplete;
+    try
+    {
+        await stream_client.RecognizeAsync(8091, [1], OcrMode.Text, default, progress);
+        throw new Exception("Partial stream was treated as a finished result");
+    }
+    catch (Exception error) when (error is InvalidDataException or IOException)
+    {
+        Require(stream_client.NeedsServerRestart, "Invalid stream must block resubmission");
+    }
+    stream_client.ConfirmServerRestarted();
+}
+stream_handler.MediaType = "application/json";
+stream_handler.Reply = """{"choices":[{"message":{"content":"完整结果"},"finish_reason":"stop"}]}""";
+var fallback = await stream_client.RecognizeAsync(8091, [1], OcrMode.Text, default, progress);
+Require(fallback.Text == "完整结果" && !fallback.Truncated, "Non-streaming response fallback failed");
+Console.WriteLine("PASS: streaming progress, Unicode, formulas, truncation, interrupted stream and JSON fallback");
+
+sealed class TextProgress : IProgress<string>
+{
+    public string? First { get; private set; }
+    public void Report(string value) => First ??= value;
+}
+
 sealed class PendingRequestHandler : HttpMessageHandler
 {
     public int CallCount { get; private set; }
@@ -332,6 +390,7 @@ sealed class PendingRequestHandler : HttpMessageHandler
 
 sealed class StubHandler : HttpMessageHandler
 {
+    public string MediaType = "application/json";
     public Exception? Failure;
     public string Reply = "";
     public string? Body, Url;
@@ -341,6 +400,6 @@ sealed class StubHandler : HttpMessageHandler
         ct.ThrowIfCancellationRequested();
         if (Failure is not null) throw Failure;
         Url = request.RequestUri!.ToString(); Body = await request.Content!.ReadAsStringAsync(ct);
-        return new(Status) { Content = new StringContent(Reply, Encoding.UTF8, "application/json") };
+        return new(Status) { Content = new StringContent(Reply, Encoding.UTF8, MediaType) };
     }
 }
