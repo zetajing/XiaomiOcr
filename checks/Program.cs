@@ -63,6 +63,35 @@ if (args.Length >= 2 && args[0] == "--compare")
     return;
 }
 
+var log_buffer = new LogBuffer(200);
+log_buffer.Append("first");
+log_buffer.Append("second");
+Require(log_buffer.Drain() == "first" + Environment.NewLine + "second" + Environment.NewLine,
+    "Buffered logs lost ordering");
+Require(log_buffer.Drain() == "", "Drained logs were duplicated");
+for (int index = 0; index < 100; index++) log_buffer.Append("message-" + index);
+string overflow_batch = log_buffer.Drain();
+Require(overflow_batch.Contains("已省略") && overflow_batch.EndsWith("message-99" + Environment.NewLine)
+    && overflow_batch.Length < 300, "Overflow must retain recent logs with a bounded omission notice");
+log_buffer.Append(new string('x', 10_000) + "tail");
+string long_batch = log_buffer.Drain();
+Require(long_batch.Length < 300 && long_batch.EndsWith("tail" + Environment.NewLine), "Single large message exceeded bounds");
+var concurrent_buffer = new LogBuffer(200_000);
+var collected_lines = new List<string>();
+Parallel.Invoke(
+    () => Parallel.For(0, 1000, index => concurrent_buffer.Append("concurrent-" + index)),
+    () =>
+    {
+        for (int index = 0; index < 100; index++)
+            collected_lines.AddRange(concurrent_buffer.Drain().Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries));
+    });
+collected_lines.AddRange(concurrent_buffer.Drain().Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries));
+string[] concurrent_lines = collected_lines.ToArray();
+Require(concurrent_lines.Length == 1000 && concurrent_lines.Distinct().Count() == 1000,
+    "Concurrent producers lost or duplicated log messages");
+Require(concurrent_buffer.Drain() == "", "Concurrent drain retained old messages");
+Console.WriteLine("PASS: log batching order, empty drain, overflow retention, oversized message, concurrent producers");
+
 string log_directory = Path.Combine(Path.GetTempPath(), "XiaomiOcr-log-check-" + Guid.NewGuid());
 try
 {

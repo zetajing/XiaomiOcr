@@ -29,6 +29,10 @@ public partial class MainWindow : Window
     private bool previewReady;
     private bool closing;
     private bool closeReady;
+    private const int MAX_DISPLAYED_LOG_CHARACTERS = 40_000;
+    private readonly LogBuffer logBuffer = new();
+    private readonly System.Windows.Threading.DispatcherTimer logTimer = new()
+        { Interval = TimeSpan.FromMilliseconds(200) };
 
     public MainWindow()
     {
@@ -38,12 +42,9 @@ public partial class MainWindow : Window
         ServerPathBox.Text = settings.ServerPath; ModelPathBox.Text = settings.ModelPath;
         ProjectorPathBox.Text = settings.ProjectorPath; PortBox.Text = settings.Port.ToString();
         DeviceBox.SelectedIndex = settings.UseGpu ? 1 : 0;
-        server.Log += message => Dispatcher.BeginInvoke(new Action(() =>
-        {
-            if (closing) return;
-            if (LogBox.Text.Length > 40000) LogBox.Text = LogBox.Text[^24000..];
-            LogBox.AppendText(message + Environment.NewLine); LogBox.ScrollToEnd();
-        }));
+        server.Log += logBuffer.Append;
+        logTimer.Tick += (_, _) => FlushServerLogs();
+        logTimer.Start();
         RefreshControls();
         server.UnexpectedExit += () => Dispatcher.BeginInvoke(new Action(() =>
         {
@@ -57,6 +58,18 @@ public partial class MainWindow : Window
             await (previewInitialization = InitializePreviewAsync());
             if (!closing && Environment.GetCommandLineArgs().Skip(1).FirstOrDefault() is { } imagePath && File.Exists(imagePath)) LoadImage(imagePath);
         };
+    }
+
+    private void FlushServerLogs()
+    {
+        if (closing) return;
+        string batch = logBuffer.Drain();
+        if (batch.Length == 0) return;
+        int retained_length = Math.Max(0, MAX_DISPLAYED_LOG_CHARACTERS - batch.Length);
+        if (LogBox.Text.Length > retained_length)
+            LogBox.Text = LogBox.Text[^retained_length..];
+        LogBox.AppendText(batch);
+        LogBox.ScrollToEnd();
     }
 
     private OcrSettings ReadSettings()
@@ -331,6 +344,7 @@ public partial class MainWindow : Window
         IsEnabled = false;
         previewTimer.Stop();
         operation?.Cancel();
+        logTimer.Stop();
         // 保持 Dispatcher 运转，等待取消后的续体及 WebView 调用结束，再释放它们使用的资源。
         try
         {
@@ -351,6 +365,7 @@ public partial class MainWindow : Window
         {
             LocalLog.Default.Write("关闭程序失败", error);
             closing = false;
+            logTimer.Start();
             IsEnabled = true;
             StatusText.Text = "关闭失败，请重试：" + error.Message;
         }
