@@ -1,5 +1,23 @@
 # 本机验证记录
 
+## 文字生成速度对照
+
+沿用下方中文正态分布截图、GPU 视觉加速和 Q6_K 模型。每轮重启服务，使用文档模式、温度 0。只比较 llama-server 的生成阶段 `eval time`，排除图像编码、提示词处理及模型启动。每组各三次。
+
+| 选词方式 | 原配置 token/s | 候选配置 token/s | 中位数变化 |
+| --- | --- | --- | --- |
+| 后端采样并仅保留最高分词元 | 65.62 / 63.34 / 65.07 | 62.89 / 60.65 / 65.70 | 65.07 → 62.89 |
+| 原采样设备仅保留最高分词元 | 66.98 / 62.89 / 65.32 | 65.77 / 64.41 / 65.19 | 65.32 → 65.19 |
+
+候选配置均追加 `--samplers top_k --top-k 1`，第一组另加 `--backend-sampling`。十二次模型输入及输出分别逐字节一致，每次生成 1157 个 token、2168 个字符，未截断。两个方案均未稳定提速，保留原配置。
+
+复核时为两种配置各保存三组同名文件，按前缀加编号 1 至 3 命名。每组含送入模型的 PNG、原文 MD 和单次服务 LOG。下例使用本地测试文件，图片和日志不随仓库分发。
+
+```powershell
+./checks/Compare-Decode.ps1 artifacts/inference-ab/ctrlD artifacts/inference-ab/optD
+./checks/Compare-Decode.ps1 artifacts/inference-ab/fastOld artifacts/inference-ab/fastNew
+```
+
 ## GPU 视觉加速对照
 
 Intel Core Ultra 5 336H、Intel Graphics、Vulkan b12428，使用相同的 Q6_K 主模型、BF16 视觉投影和文档解析提示词。每次重新启动服务，计时从发送请求到收到首段或完整原文，不含加载模型、图片准备和排版。
