@@ -41,7 +41,8 @@ public partial class MainWindow : Window
         var settings = OcrSettings.Load();
         ServerPathBox.Text = settings.ServerPath; ModelPathBox.Text = settings.ModelPath;
         ProjectorPathBox.Text = settings.ProjectorPath; PortBox.Text = settings.Port.ToString();
-        DeviceBox.SelectedIndex = settings.UseGpu ? 1 : 0;
+        if (settings.UseGpu)
+            DeviceBox.SelectedItem = settings.UseGpuForVision ? GpuVisionMode : GpuLanguageMode;
         server.Log += logBuffer.Append;
         logTimer.Tick += (_, _) => FlushServerLogs();
         logTimer.Start();
@@ -49,7 +50,10 @@ public partial class MainWindow : Window
         server.UnexpectedExit += () => Dispatcher.BeginInvoke(new Action(() =>
         {
             if (closing) return;
-            if (operation is null) StatusText.Text = "模型服务已退出，请查看日志后重新启动。";
+            if (operation is null)
+                StatusText.Text = GpuVisionMode.IsSelected
+                    ? "模型服务已退出，可切换到 GPU（CPU 处理图片）后重新启动。"
+                    : "模型服务已退出，请查看日志后重新启动。";
             RefreshControls();
         }));
         previewTimer.Tick += async (_, _) => { previewTimer.Stop(); await UpdatePreviewAsync(); };
@@ -76,8 +80,15 @@ public partial class MainWindow : Window
     {
         if (!int.TryParse(PortBox.Text, out int port) || port is < 1024 or > 65535)
             throw new InvalidOperationException("本机端口应为 1024 到 65535 之间的数字。");
-        return new() { ServerPath = ServerPathBox.Text.Trim(), ModelPath = ModelPathBox.Text.Trim(),
-            ProjectorPath = ProjectorPathBox.Text.Trim(), Port = port, UseGpu = DeviceBox.SelectedIndex == 1 };
+        return new()
+        {
+            ServerPath = ServerPathBox.Text.Trim(),
+            ModelPath = ModelPathBox.Text.Trim(),
+            ProjectorPath = ProjectorPathBox.Text.Trim(),
+            Port = port,
+            UseGpu = GpuLanguageMode.IsSelected || GpuVisionMode.IsSelected,
+            UseGpuForVision = GpuVisionMode.IsSelected
+        };
     }
 
     private static string? PickFile(string title, string filter)
@@ -170,7 +181,8 @@ public partial class MainWindow : Window
         if (originalImage is null || !server.IsRunning) { StatusText.Text = "请先选择图片并启动模型。"; return; }
         await RunOperationAsync(async cancellation_token =>
         {
-            StatusText.Text = "正在识别… CPU 处理整页图片可能较慢。";
+            StatusText.Text = GpuVisionMode.IsSelected
+                ? "正在识别… 已启用 GPU 视觉加速。" : "正在识别… CPU 处理整页图片可能较慢。";
             var timer = Stopwatch.StartNew();
             OcrMode mode = (OcrMode)ModeBox.SelectedIndex;
             var input = await ImagePreparation.PrepareAsync(originalImage, PrecisionBox.IsChecked == true,
@@ -298,16 +310,25 @@ public partial class MainWindow : Window
         try { if (dialog.ShowDialog() == true) { File.WriteAllText(dialog.FileName, ResultBox.Text, new System.Text.UTF8Encoding(false)); StatusText.Text = "文件已导出。"; } }
         catch (Exception error) { ShowError(error); }
     }
-    private string GetRestartHint() => ocrClient.NeedsServerRestart
-        ? " 后端状态未确认，请停止模型后重新启动。" : "";
+    private string GetRestartHint()
+    {
+        if (!ocrClient.NeedsServerRestart) return "";
+        if (!server.IsRunning) return " 模型服务已退出，请重新启动。";
+        return " 后端状态未确认，请停止模型后重新启动。";
+    }
 
     private void ShowError(Exception error,
         [System.Runtime.CompilerServices.CallerMemberName] string operation_name = "")
     {
         bool has_logged = LocalLog.Default.Write(operation_name, error);
-        if (!closing)
-            StatusText.Text = error.Message + GetRestartHint()
-                + (has_logged ? " 详细错误已写入本地日志。" : " 本地日志写入失败，请检查磁盘空间或目录权限。");
+        if (closing) return;
+        string hint = GetRestartHint();
+        if (GpuVisionMode.IsSelected && operation_name == nameof(Recognize) && ocrClient.NeedsServerRestart)
+            hint = server.IsRunning
+                ? " 可停止模型，切换到 GPU（CPU 处理图片）后重新启动。"
+                : " 模型服务已退出，可切换到 GPU（CPU 处理图片）后重新启动。";
+        StatusText.Text = error.Message + hint
+            + (has_logged ? " 详细错误已写入本地日志。" : " 本地日志写入失败，请检查磁盘空间或目录权限。");
     }
     private void ResultChanged(object sender, TextChangedEventArgs e)
     {

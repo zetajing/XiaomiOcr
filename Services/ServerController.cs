@@ -8,6 +8,8 @@ namespace XiaomiOcr.Services;
 
 public sealed class ServerController : IDisposable
 {
+    private const string VULKAN_SUBMIT_LIMIT = "GGML_VK_MAX_NODES_PER_SUBMIT";
+    private const string VULKAN_NODES_PER_SUBMIT = "32";
     private Process? process;
     private readonly HttpClient healthClient = new() { Timeout = TimeSpan.FromSeconds(2) };
     private CancellationTokenSource? startupCancellation;
@@ -34,14 +36,17 @@ public sealed class ServerController : IDisposable
         var start = new ProcessStartInfo(Path.GetFullPath(settings.ServerPath))
         {
             WorkingDirectory = Path.GetDirectoryName(Path.GetFullPath(settings.ServerPath))!,
-            UseShellExecute = false, CreateNoWindow = true,
-            RedirectStandardOutput = true, RedirectStandardError = true
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true
         };
         string[] args = ["-m", Path.GetFullPath(settings.ModelPath), "--mmproj", Path.GetFullPath(settings.ProjectorPath),
             "--host", "127.0.0.1", "--port", settings.Port.ToString(), "--alias", "xiaomi-ocr",
             "-c", OcrSettings.ContextSize.ToString(), "-np", "1", "-ngl", settings.UseGpu ? "99" : "0",
-            "--jinja", "--chat-template-kwargs", "{\"enable_thinking\":false}", "--no-mmproj-offload"];
+            "--jinja", "--chat-template-kwargs", "{\"enable_thinking\":false}"];
         foreach (string arg in args) start.ArgumentList.Add(arg);
+        ConfigureVision(start, settings);
         process = new Process { StartInfo = start };
         var launchedProcess = process;
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -85,6 +90,20 @@ public sealed class ServerController : IDisposable
             startupCancellation = null;
             completion.SetResult();
         }
+    }
+
+    internal static void ConfigureVision(ProcessStartInfo start, OcrSettings settings)
+    {
+        if (!settings.UseGpu || !settings.UseGpuForVision)
+        {
+            start.ArgumentList.Add("--no-mmproj-offload");
+            return;
+        }
+
+        start.ArgumentList.Add("--mmproj-offload");
+        // Intel Vulkan 处理密集文档时可能因单次计算过长而丢失设备。
+        // 仅在子进程中分批提交计算节点，不缩小图片，也不覆盖用户已有的环境变量。
+        start.Environment.TryAdd(VULKAN_SUBMIT_LIMIT, VULKAN_NODES_PER_SUBMIT);
     }
 
     private void OnLog(object sender, DataReceivedEventArgs e)

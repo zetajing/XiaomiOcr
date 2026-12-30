@@ -10,6 +10,8 @@ public sealed class OcrSettings
     public string ProjectorPath { get; set; } = "";
     public int Port { get; set; } = 8091;
     public bool UseGpu { get; set; }
+    // 旧配置默认保留 CPU 视觉编码，以兼容大图处理不稳定的显卡驱动。
+    public bool UseGpuForVision { get; set; }
     public const int ContextSize = 16384;
     public const int OutputTokens = 4096;
     public static string DataDirectory => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "XiaomiOcr");

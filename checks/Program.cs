@@ -112,6 +112,12 @@ try
         "Normal log entries exceeded rotation size");
     string settings_path = Path.Combine(log_directory, "settings.json");
     Require(OcrSettings.Load(settings_path, log).Port == 8091, "Missing configuration must use defaults");
+    File.WriteAllText(settings_path, """{"UseGpu":true}""");
+    var legacy = OcrSettings.Load(settings_path, log);
+    Require(legacy.UseGpu && !legacy.UseGpuForVision, "Existing GPU settings must keep CPU vision");
+    legacy.UseGpuForVision = true;
+    File.WriteAllText(settings_path, JsonSerializer.Serialize(legacy));
+    Require(OcrSettings.Load(settings_path, log).UseGpuForVision, "GPU vision preference lost");
     File.WriteAllText(settings_path, "{broken json");
     Require(OcrSettings.Load(settings_path, log).Port == 8091, "Corrupt configuration must use defaults");
     Require(File.ReadAllText(log_path).Contains("读取配置失败"), "Configuration error was silently swallowed");
@@ -120,6 +126,29 @@ try
 }
 finally { if (Directory.Exists(log_directory)) Directory.Delete(log_directory, true); }
 Console.WriteLine("PASS: log timestamp, cancellation severity, exception chain/stack, concurrent rotation, config recovery, logging failure");
+
+const string VULKAN_SUBMIT_LIMIT = "GGML_VK_MAX_NODES_PER_SUBMIT";
+foreach (bool use_gpu in new[] { false, true })
+{
+    foreach (bool gpu_vision in new[] { false, true })
+    {
+        var start = new System.Diagnostics.ProcessStartInfo();
+        start.Environment.Remove(VULKAN_SUBMIT_LIMIT);
+        var settings = new OcrSettings { UseGpu = use_gpu, UseGpuForVision = gpu_vision };
+        ServerController.ConfigureVision(start, settings);
+        bool should_offload = use_gpu && gpu_vision;
+        string expected_flag = should_offload ? "--mmproj-offload" : "--no-mmproj-offload";
+        Require(start.ArgumentList.SequenceEqual(new[] { expected_flag }), "Unexpected vision backend");
+        Require(start.Environment.TryGetValue(VULKAN_SUBMIT_LIMIT, out string? limit) == should_offload,
+            "Vulkan work limit must only apply to GPU vision");
+        if (should_offload) Require(limit == "32", "GPU vision lost the tested submission limit");
+    }
+}
+var custom_start = new System.Diagnostics.ProcessStartInfo();
+custom_start.Environment[VULKAN_SUBMIT_LIMIT] = "16";
+ServerController.ConfigureVision(custom_start, new OcrSettings { UseGpu = true, UseGpuForVision = true });
+Require(custom_start.Environment[VULKAN_SUBMIT_LIMIT] == "16", "Existing Vulkan override was overwritten");
+Console.WriteLine("PASS: legacy settings, GPU vision selection, bounded submissions and user overrides");
 
 var mathParts = MathText.Split(@"正文\[\frac{1}{\sqrt{2\pi\sigma^2}}\]说明\((f*g)(z)\)");
 Require(mathParts.Count == 4 && mathParts.Count(p => p.IsMath) == 2, "Mixed text/math boundaries were lost");
