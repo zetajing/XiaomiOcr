@@ -45,16 +45,8 @@ public sealed class OcrSettings
     {
         if (string.IsNullOrWhiteSpace(path)) return "";
         // 内置运行时随当前 EXE 切换，外部手动指定的程序仍使用原路径。
-        if (!Path.IsPathRooted(path)) return Path.GetFullPath(path, app_directory);
-        var directory = new DirectoryInfo(app_directory);
-        while (directory != null && !directory.Name.Equals("bin", StringComparison.OrdinalIgnoreCase))
-            directory = directory.Parent;
-        if (directory?.Parent == null) return path;
-
-        string legacy = Path.Combine(directory.Parent.FullName, "dist", "runtime") + Path.DirectorySeparatorChar;
-        if (!path.StartsWith(legacy, StringComparison.OrdinalIgnoreCase)) return path;
-        string local = Path.Combine(app_directory, "runtime", path[legacy.Length..]);
-        return File.Exists(local) ? local : path;
+        if (Path.IsPathRooted(path)) return path;
+        return Path.GetFullPath(path, app_directory);
     }
 
     public void Save()
