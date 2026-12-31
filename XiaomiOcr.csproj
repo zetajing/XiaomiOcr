@@ -14,4 +14,8 @@
   <ItemGroup><Resource Include="Assets\app-icon.ico" /></ItemGroup>
   <ItemGroup><PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4314.35" /></ItemGroup>
   <ItemGroup><Content Include="Assets\katex\**\*" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" /></ItemGroup>
+  <ItemGroup>
+    <!-- 调试和发布共用运行时复制规则，保留 CUDA、CPU 等子目录。 -->
+    <None Update="runtime\**\*" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
 </Project>

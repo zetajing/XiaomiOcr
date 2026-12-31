@@ -123,6 +123,16 @@ try
     Require(Directory.GetFiles(log_directory, "application.log*").All(path => new FileInfo(path).Length <= 1024),
         "Normal log entries exceeded rotation size");
     string settings_path = Path.Combine(log_directory, "settings.json");
+    string debug_dir = Path.Combine(log_directory, "bin", "Debug", "net8.0-windows");
+    string server_relative = Path.Combine("runtime", "cuda", "llama-server.exe");
+    string server_local = Path.Combine(debug_dir, server_relative);
+    string server_old = Path.Combine(log_directory, "dist", server_relative);
+    Directory.CreateDirectory(Path.GetDirectoryName(server_local)!);
+    Require(OcrSettings.ResolveServerPath(server_old, debug_dir) == server_old, "Missing local runtime broke fallback");
+    File.WriteAllText(server_local, "fixture");
+    Require(OcrSettings.ResolveServerPath(server_old, debug_dir) == server_local, "Legacy runtime was not migrated");
+    Require(OcrSettings.ResolveServerPath(server_relative, debug_dir) == server_local, "Relative runtime did not follow EXE");
+    Require(OcrSettings.ResolveServerPath(settings_path, debug_dir) == settings_path, "External path was changed");
     Require(OcrSettings.Load(settings_path, log).Port == 8091, "Missing configuration must use defaults");
     Require(OcrSettings.Load(settings_path, log).AutoBackend, "First run should use automatic selection");
     File.WriteAllText(settings_path, """{"UseGpu":true}""");

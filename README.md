@@ -75,7 +75,11 @@ node .\checks\Verify-Preview.cjs
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\Publish.ps1
 ```
 
-发布后运行 `dist\XiaomiOcr.exe`，需要 Windows x64 的 .NET 8 Desktop Runtime。可将整个 `dist` 文件夹复制到其他电脑；模型需另外提供，设置中的绝对路径也需要重新选择。分发 llama.cpp 时应保留运行时附带的许可证。
+准备好项目根目录的 `runtime` 和模型后，用 Visual Studio 打开 `XiaomiOcr.sln`，选择 XiaomiOcr 为启动项目，按 F5 即可运行。编译自动增量复制运行时及其子目录，模型文件仍使用原路径。
+
+- 调试程序位于 `bin\Debug\net8.0-windows\XiaomiOcr.exe`。
+- Release 编译输出位于 `bin\Release\net8.0-windows\`。
+- 发布脚本输出到 `bin\Release\net8.0-windows\win-x64\publish\`。可将整个 publish 文件夹复制到其他 Windows x64 电脑，安装 .NET 8 Desktop Runtime 并重新选择模型。分发 llama.cpp 时应保留运行时附带的许可证。
 
 设置保存在 `%LOCALAPPDATA%\XiaomiOcr\settings.json`，预览浏览器缓存位于同目录 `PreviewCache`。OCR 图片和结果不自动写盘；服务日志仅保留在当前窗口内，导出文件由用户指定位置保存。程序无自动模型下载或在线数据上传功能；Setup 脚本会访问 GitHub 和 Hugging Face。
 
