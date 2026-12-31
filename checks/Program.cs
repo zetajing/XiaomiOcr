@@ -8,8 +8,20 @@ using System.Windows.Media;
 using System.Windows.Media.Imaging;
 
 // 作为本地假服务子进程运行，验证启动过程中关闭时不会遗留进程。
+if (args.Contains("--list-devices"))
+{
+    Console.WriteLine("  Vulkan0: Intel(R) Graphics");
+    Console.Error.WriteLine("  CUDA0: NVIDIA GeForce RTX 5070");
+    return;
+}
 if (args.Contains("--alias"))
 {
+    if (args.Contains("--device"))
+    {
+        string device = args[Array.IndexOf(args, "--device") + 1];
+        if (device != "none") Environment.Exit(1);
+        Require(args.Contains("--no-mmproj-offload") && args.Contains("0"), "CPU fallback still uses GPU");
+    }
     Console.WriteLine("TEST_SERVER_READY:" + Environment.ProcessId);
     await Task.Delay(Timeout.Infinite);
     return;
@@ -112,9 +124,10 @@ try
         "Normal log entries exceeded rotation size");
     string settings_path = Path.Combine(log_directory, "settings.json");
     Require(OcrSettings.Load(settings_path, log).Port == 8091, "Missing configuration must use defaults");
+    Require(OcrSettings.Load(settings_path, log).AutoBackend, "First run should use automatic selection");
     File.WriteAllText(settings_path, """{"UseGpu":true}""");
     var legacy = OcrSettings.Load(settings_path, log);
-    Require(legacy.UseGpu && !legacy.UseGpuForVision, "Existing GPU settings must keep CPU vision");
+    Require(legacy.UseGpu && !legacy.UseGpuForVision && !legacy.AutoBackend, "Legacy GPU settings changed");
     legacy.UseGpuForVision = true;
     File.WriteAllText(settings_path, JsonSerializer.Serialize(legacy));
     Require(OcrSettings.Load(settings_path, log).UseGpuForVision, "GPU vision preference lost");
@@ -217,13 +230,24 @@ try
 finally { File.Delete(image_path); }
 Console.WriteLine("PASS: bounded async decoding, frozen cross-thread image, released file, PNG output, cancellation");
 
-string model_path = Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".gguf");
-await File.WriteAllTextAsync(model_path, "test fixture");
-using (var test_server = new ServerController())
+var detected = BackendDetection.ParseDevices("test", """
+    Vulkan0: Intel(R) Graphics
+    Vulkan1: AMD Radeon
+    Vulkan2: llvmpipe
+    CUDA0: NVIDIA GeForce RTX 5070
+    """).OrderBy(BackendDetection.GetPriority).Select(item => item.Device);
+Require(detected.SequenceEqual(new[] { "CUDA0", "Vulkan0", "Vulkan1" }), "Device priority or software filtering failed");
+Require(!BackendDetection.ParseDevices("test", "Available devices:\n  (none)").Any(), "Missing GPU misdetected");
+foreach (bool auto_backend in new[] { false, true })
 {
+    string model_path = Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".gguf");
+    await File.WriteAllTextAsync(model_path, "test fixture");
+    using var test_server = new ServerController();
+    var attempts = new List<string>();
     var ready = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
     test_server.Log += line =>
     {
+        if (line.StartsWith("启动 ")) attempts.Add(line.Split(' ')[1].Split('，')[0]);
         if (line.StartsWith("TEST_SERVER_READY:")) ready.TrySetResult(int.Parse(line.Split(':')[1]));
     };
     var listener = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);
@@ -232,11 +256,14 @@ using (var test_server = new ServerController())
     listener.Stop();
     Task startup = test_server.StartAsync(new OcrSettings
     {
-        ServerPath = Environment.ProcessPath!, ModelPath = model_path, ProjectorPath = model_path, Port = test_port
+        ServerPath = Environment.ProcessPath!, ModelPath = model_path, ProjectorPath = model_path, Port = test_port,
+        AutoBackend = auto_backend
     }, default);
     try
     {
         int child_id = await ready.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        if (auto_backend)
+            Require(attempts.SequenceEqual(new[] { "CUDA0", "Vulkan0", "CPU" }), "Automatic fallback order changed");
         await test_server.StopAsync().WaitAsync(TimeSpan.FromSeconds(10));
         try { await startup; throw new Exception("Startup cancellation was ignored"); }
         catch (OperationCanceledException) { }
@@ -257,14 +284,19 @@ using (var test_server = new ServerController())
         File.Delete(model_path);
     }
 }
-Console.WriteLine("PASS: stop during startup, observed cancellation, child process exit, repeated stop");
+Console.WriteLine("PASS: device selection, CUDA/Vulkan/CPU fallback, manual startup, cancellation and child exit");
 
 if (args.Length == 6 && args[0] == "--live")
 {
     using var server = new ServerController();
     server.Log += Console.WriteLine;
     using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(8));
-    await server.StartAsync(new OcrSettings { ServerPath = args[1], ModelPath = args[2], ProjectorPath = args[3], Port = 8092, UseGpu = args[5] == "gpu" }, deadline.Token);
+    await server.StartAsync(new OcrSettings
+    {
+        ServerPath = args[1], ModelPath = args[2], ProjectorPath = args[3], Port = 8092,
+        UseGpu = args[5] == "gpu", AutoBackend = args[5] == "auto"
+    }, deadline.Token);
+    Console.WriteLine("Backend: " + server.ActiveBackend);
     using var liveHttp = new HttpClient { Timeout = TimeSpan.FromMinutes(5) };
     var liveResult = await new OcrClient(liveHttp).RecognizeAsync(server.Port, await File.ReadAllBytesAsync(args[4]), false, deadline.Token);
     Console.WriteLine("LIVE RESULT: " + liveResult.Text);

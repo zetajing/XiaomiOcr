@@ -41,7 +41,9 @@ public partial class MainWindow : Window
         var settings = OcrSettings.Load();
         ServerPathBox.Text = settings.ServerPath; ModelPathBox.Text = settings.ModelPath;
         ProjectorPathBox.Text = settings.ProjectorPath; PortBox.Text = settings.Port.ToString();
-        if (settings.UseGpu)
+        if (settings.AutoBackend)
+            DeviceBox.SelectedItem = AutoMode;
+        else if (settings.UseGpu)
             DeviceBox.SelectedItem = settings.UseGpuForVision ? GpuVisionMode : GpuLanguageMode;
         server.Log += logBuffer.Append;
         logTimer.Tick += (_, _) => FlushServerLogs();
@@ -86,6 +88,7 @@ public partial class MainWindow : Window
             ModelPath = ModelPathBox.Text.Trim(),
             ProjectorPath = ProjectorPathBox.Text.Trim(),
             Port = port,
+            AutoBackend = AutoMode.IsSelected,
             UseGpu = GpuLanguageMode.IsSelected || GpuVisionMode.IsSelected,
             UseGpuForVision = GpuVisionMode.IsSelected
         };
@@ -166,7 +169,7 @@ public partial class MainWindow : Window
             var settings = ReadSettings(); settings.Save();
             await server.StartAsync(settings, cancellation_token);
             ocrClient.ConfirmServerRestarted();
-            if (!closing) StatusText.Text = "模型已就绪 · 仅监听本机 · 可以开始识别";
+            if (!closing) StatusText.Text = $"模型已就绪 · {server.ActiveBackend} · 仅监听本机";
         }, "模型加载已取消。");
     }
     private async void Recognize(object sender, RoutedEventArgs e)
@@ -181,8 +184,7 @@ public partial class MainWindow : Window
         if (originalImage is null || !server.IsRunning) { StatusText.Text = "请先选择图片并启动模型。"; return; }
         await RunOperationAsync(async cancellation_token =>
         {
-            StatusText.Text = GpuVisionMode.IsSelected
-                ? "正在识别… 已启用 GPU 视觉加速。" : "正在识别… CPU 处理整页图片可能较慢。";
+            StatusText.Text = $"正在识别… {server.ActiveBackend}";
             var timer = Stopwatch.StartNew();
             OcrMode mode = (OcrMode)ModeBox.SelectedIndex;
             var input = await ImagePreparation.PrepareAsync(originalImage, PrecisionBox.IsChecked == true,

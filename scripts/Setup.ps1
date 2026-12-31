@@ -1,5 +1,5 @@
 param(
-    [ValidateSet('cpu', 'vulkan')][string]$Backend = 'vulkan',
+    [ValidateSet('auto', 'cpu', 'vulkan', 'cuda')][string]$Backend = 'vulkan',
     [string]$ModelsDirectory = (Join-Path $PSScriptRoot '..\models')
 )
 $ErrorActionPreference = 'Stop'
@@ -7,14 +7,32 @@ $ProgressPreference = 'SilentlyContinue'
 $projectRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $runtimeDirectory = Join-Path $projectRoot 'runtime'
 $release = 'b12428'
-$zipPath = Join-Path $projectRoot "llama-$release-$Backend.zip.download"
-$runtimeUrl = "https://github.com/ggml-org/llama.cpp/releases/download/$release/llama-$release-bin-win-$Backend-x64.zip"
-Write-Host "Downloading official llama.cpp $release ($Backend)..."
-Invoke-WebRequest -Uri $runtimeUrl -OutFile $zipPath -UseBasicParsing -TimeoutSec 300
-Expand-Archive -LiteralPath $zipPath -DestinationPath $runtimeDirectory -Force
-Invoke-WebRequest -Uri "https://raw.githubusercontent.com/ggml-org/llama.cpp/$release/LICENSE" -OutFile (Join-Path $runtimeDirectory 'LICENSE-llama.cpp.txt') -UseBasicParsing -TimeoutSec 30
-Remove-Item -LiteralPath $zipPath
-if (-not (Test-Path -LiteralPath (Join-Path $runtimeDirectory 'llama-server.exe'))) { throw 'llama-server.exe missing from archive.' }
+$packages = @($Backend)
+if ($Backend -eq 'auto') {
+    $packages = @('vulkan', 'cpu')
+    $nvidia = Get-CimInstance Win32_VideoController | Where-Object { $_.PNPDeviceID -match 'VEN_10DE' }
+    if ($nvidia) { $packages += 'cuda' }
+}
+foreach ($package in $packages) {
+    # 保留旧版 Vulkan 路径，各后端的同名 DLL 必须隔离。
+    $target = $runtimeDirectory
+    if ($package -ne 'vulkan') { $target = Join-Path $runtimeDirectory $package }
+    $archives = @("llama-$release-bin-win-$package-x64.zip")
+    if ($package -eq 'cuda') {
+        $archives = @("llama-$release-bin-win-cuda-13.5-x64.zip", "cudart-llama-bin-win-cuda-13.5-x64.zip")
+    }
+    foreach ($archive in $archives) {
+        $zipPath = Join-Path $projectRoot "$archive.download.zip"
+        Write-Host "Downloading official llama.cpp $release ($archive)..."
+        $url = "https://github.com/ggml-org/llama.cpp/releases/download/$release/$archive"
+        Invoke-WebRequest -Uri $url -OutFile $zipPath -UseBasicParsing -TimeoutSec 600
+        Expand-Archive -LiteralPath $zipPath -DestinationPath $target -Force
+        Remove-Item -LiteralPath $zipPath
+    }
+    $license = "https://raw.githubusercontent.com/ggml-org/llama.cpp/$release/LICENSE"
+    Invoke-WebRequest -Uri $license -OutFile (Join-Path $target 'LICENSE-llama.cpp.txt') -UseBasicParsing -TimeoutSec 30
+    if (-not (Test-Path -LiteralPath (Join-Path $target 'llama-server.exe'))) { throw "Missing server in $target" }
+}
 New-Item -ItemType Directory -Path $ModelsDirectory -Force | Out-Null
 $projectorPath = Join-Path $ModelsDirectory 'Xiaomi-OCR-0.mmproj-bf16.gguf'
 $expectedHash = '634d6bc95781ebf4a3f06570a59859fa5082d488db540fd474bc6b4061aec90e'

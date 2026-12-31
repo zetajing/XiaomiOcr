@@ -11,7 +11,8 @@
 - 正文与公式混排预览，支持矩阵、上下标、求和、积分、公式编号；原文 / LaTeX 页签可编辑并实时刷新预览。
 - 专门的公式识别模式，以及可关闭的精细识别、深色底转浅色处理。
 - 启动与停止独立 llama-server 子进程；加载和识别支持取消、Esc。
-- 提供 CPU、GPU（CPU 处理图片）和 GPU（视觉加速）三种模式。旧版 GPU 配置继续使用 CPU 编码图片。
+- 新安装默认自动选择，已有配置保留原模式。启动时通过运行时的 `--list-devices` 探测设备。NVIDIA 优先 CUDA，其次 Vulkan，Intel 和 AMD 使用 Vulkan。没有可用 GPU 时回退 CPU。就绪状态和日志显示所选后端。
+- 手动模式保留 CPU、GPU（CPU 处理图片）和 GPU（视觉加速）。手动选择时仅使用指定的 EXE，不自动切换。
   选用“GPU（视觉加速）”后，视觉编码和文字生成都可使用 GPU。模型、输入尺寸、提示词和输出上限保持不变。
   Vulkan 运行时分批提交计算，降低大图触发驱动超时的风险。若服务退出或大图处理失败，请停止模型，切回“GPU（CPU 处理图片）”后重新启动。
 - 只通过 `127.0.0.1` 调用本机服务；无在线识别接口。
@@ -30,10 +31,14 @@
 在 PowerShell 中准备运行时和视觉文件（已有文件会校验 SHA-256）：
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\Setup.ps1 -Backend vulkan -ModelsDirectory D:\models
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\Setup.ps1 -Backend auto -ModelsDirectory D:\models
 ```
 
-脚本固定使用官方 llama.cpp `b12428`。CPU 模式也可使用 Vulkan 运行时；没有兼容图形驱动的电脑可以选择 `-Backend cpu`。首次准备需要联网。主模型需要自行放入所选文件夹，脚本不会重复下载主模型。
+脚本固定使用官方 llama.cpp `b12428`。`-Backend auto` 准备 Vulkan 和 CPU 包，检测到 NVIDIA 时额外准备 CUDA 13.5 和配套运行库。首次准备需要联网。主模型需自行提供。
+
+Vulkan、CUDA、CPU 的 EXE 分别位于 `runtime`、`runtime\cuda`、`runtime\cpu`。从 Intel 电脑迁移到 NVIDIA 时，在项目目录运行上面的命令或单独使用 `-Backend cuda`，再运行发布脚本。请安装支持所选 CUDA 版本的显卡驱动。仅复制 Vulkan 运行时也可以使用 Vulkan。
+
+自动模式同时探测所选 EXE 和上述目录。自动 GPU 模式使用视觉加速。启动失败时依次尝试其他设备，整个启动过程上限五分钟。识别中途失败不会重发图片，若驱动不稳定，可停止模型后手动选择“GPU（CPU 处理图片）”。
 
 ## 运行
 

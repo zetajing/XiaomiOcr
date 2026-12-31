@@ -16,6 +16,7 @@ public sealed class ServerController : IDisposable
     private Task startupCompletion = Task.CompletedTask;
     private bool startupStopRequested;
     public bool IsRunning => process is { HasExited: false };
+    public string ActiveBackend { get; private set; } = "";
     public int Port { get; private set; }
     public event Action<string>? Log;
     public event Action? UnexpectedExit;
@@ -23,8 +24,11 @@ public sealed class ServerController : IDisposable
     public async Task StartAsync(OcrSettings settings, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        if (IsRunning) throw new InvalidOperationException("服务已启动，请先停止再修改模型。");
-        foreach (var (path, label) in new[] { (settings.ServerPath, "llama-server.exe"), (settings.ModelPath, "OCR 模型"), (settings.ProjectorPath, "视觉投影 mmproj") })
+        if (startupCancellation != null || IsRunning) throw new InvalidOperationException("服务已启动或正在启动。");
+        ActiveBackend = "";
+        if (!settings.AutoBackend && !File.Exists(settings.ServerPath))
+            throw new FileNotFoundException($"找不到 llama-server.exe：{settings.ServerPath}");
+        foreach (var (path, label) in new[] { (settings.ModelPath, "OCR 模型"), (settings.ProjectorPath, "视觉投影 mmproj") })
             if (!File.Exists(path)) throw new FileNotFoundException($"找不到{label}：{path}");
         if (!settings.ModelPath.EndsWith(".gguf", StringComparison.OrdinalIgnoreCase) || !settings.ProjectorPath.EndsWith(".gguf", StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("模型和 mmproj 必须是 GGUF 文件。");
@@ -32,10 +36,66 @@ public sealed class ServerController : IDisposable
         try { probe.Start(); }
         catch (SocketException e) { throw new InvalidOperationException($"端口 {settings.Port} 已被占用，请换一个端口。", e); }
         finally { probe.Stop(); }
-        process?.Dispose();
-        var start = new ProcessStartInfo(Path.GetFullPath(settings.ServerPath))
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        deadline.CancelAfter(TimeSpan.FromMinutes(5));
+        startupCancellation = deadline;
+        startupStopRequested = false;
+        var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        startupCompletion = completion.Task;
+        try
         {
-            WorkingDirectory = Path.GetDirectoryName(Path.GetFullPath(settings.ServerPath))!,
+            List<BackendChoice> choices;
+            if (settings.AutoBackend)
+                choices = await BackendDetection.DetectAsync(settings.ServerPath, message => Log?.Invoke(message), deadline.Token);
+            else
+                choices = [new BackendChoice(settings.ServerPath, "", settings.UseGpu ? "GPU（手动）" : "CPU")];
+
+            for (int i = 0; i < choices.Count; i++)
+            {
+                var choice = choices[i];
+                deadline.Token.ThrowIfCancellationRequested();
+                Log?.Invoke($"启动 {choice.Name}，{choice.ServerPath}");
+                // 自动模式下为后续候选保留启动时间，手动模式仍使用完整的五分钟。
+                bool can_retry = i + 1 < choices.Count;
+                using var attempt = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token);
+                if (can_retry) attempt.CancelAfter(TimeSpan.FromSeconds(60));
+                try
+                {
+                    await LaunchAsync(settings, choice, attempt.Token);
+                    ActiveBackend = choice.Name;
+                    Log?.Invoke($"推理后端已就绪：{ActiveBackend}");
+                    return;
+                }
+                catch (OperationCanceledException) when (can_retry && !deadline.IsCancellationRequested && process is null)
+                {
+                    Log?.Invoke($"{choice.Name} 启动超时，尝试下一后端。");
+                }
+                catch (Exception error) when (can_retry && process is null &&
+                    error is InvalidOperationException or System.ComponentModel.Win32Exception)
+                {
+                    Log?.Invoke($"{choice.Name} 启动失败，尝试下一后端。{error.Message}");
+                }
+            }
+        }
+        catch (OperationCanceledException error) when (!ct.IsCancellationRequested && !startupStopRequested)
+        {
+            throw new TimeoutException("模型加载超时（5 分钟），请检查模型与运行时。", error);
+        }
+        finally
+        {
+            startupCancellation = null;
+            completion.SetResult();
+        }
+    }
+
+    private async Task LaunchAsync(OcrSettings settings, BackendChoice choice, CancellationToken token)
+    {
+        bool use_gpu = settings.AutoBackend ? choice.Device != "none" : settings.UseGpu;
+        process?.Dispose();
+        process = null;
+        var start = new ProcessStartInfo(Path.GetFullPath(choice.ServerPath))
+        {
+            WorkingDirectory = Path.GetDirectoryName(Path.GetFullPath(choice.ServerPath))!,
             UseShellExecute = false,
             CreateNoWindow = true,
             RedirectStandardOutput = true,
@@ -43,20 +103,22 @@ public sealed class ServerController : IDisposable
         };
         string[] args = ["-m", Path.GetFullPath(settings.ModelPath), "--mmproj", Path.GetFullPath(settings.ProjectorPath),
             "--host", "127.0.0.1", "--port", settings.Port.ToString(), "--alias", "xiaomi-ocr",
-            "-c", OcrSettings.ContextSize.ToString(), "-np", "1", "-ngl", settings.UseGpu ? "99" : "0",
+            "-c", OcrSettings.ContextSize.ToString(), "-np", "1", "-ngl", use_gpu ? "99" : "0",
             "--jinja", "--chat-template-kwargs", "{\"enable_thinking\":false}"];
         foreach (string arg in args) start.ArgumentList.Add(arg);
-        ConfigureVision(start, settings);
+        if (choice.Device.Length > 0)
+        {
+            start.ArgumentList.Add("--device");
+            start.ArgumentList.Add(choice.Device);
+        }
+        ConfigureVision(start, settings, use_gpu);
         process = new Process { StartInfo = start };
         var launchedProcess = process;
-        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        deadline.CancelAfter(TimeSpan.FromMinutes(5));
-        startupCancellation = deadline;
-        startupStopRequested = false;
-        var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        startupCompletion = completion.Task;
         process.EnableRaisingEvents = true;
-        process.Exited += (_, _) => { if (ReferenceEquals(process, launchedProcess)) UnexpectedExit?.Invoke(); };
+        process.Exited += (_, _) =>
+        {
+            if (startupCancellation is null && ReferenceEquals(process, launchedProcess)) UnexpectedExit?.Invoke();
+        };
         process.OutputDataReceived += OnLog;
         process.ErrorDataReceived += OnLog;
         Port = settings.Port;
@@ -66,35 +128,30 @@ public sealed class ServerController : IDisposable
             launchedProcess.BeginOutputReadLine(); launchedProcess.BeginErrorReadLine();
             while (true)
             {
-                deadline.Token.ThrowIfCancellationRequested();
+                token.ThrowIfCancellationRequested();
                 if (launchedProcess.HasExited) throw new InvalidOperationException($"服务启动失败（退出码 {launchedProcess.ExitCode}）。请检查日志，确认运行时支持 Qwen3.5 和配套视觉文件。");
                 try
                 {
-                    using var response = await healthClient.GetAsync($"http://127.0.0.1:{Port}/health", deadline.Token);
-                    deadline.Token.ThrowIfCancellationRequested();
+                    using var response = await healthClient.GetAsync($"http://127.0.0.1:{Port}/health", token);
+                    token.ThrowIfCancellationRequested();
                     if (response.IsSuccessStatusCode) return;
                 }
                 catch (HttpRequestException) { }
-                catch (OperationCanceledException) when (!deadline.IsCancellationRequested) { }
-                await Task.Delay(500, deadline.Token);
+                catch (OperationCanceledException) when (!token.IsCancellationRequested) { }
+                await Task.Delay(500, token);
             }
         }
-        catch (OperationCanceledException error) when (!ct.IsCancellationRequested && !startupStopRequested)
+        catch
         {
             await StopProcessAsync(launchedProcess);
-            throw new TimeoutException("模型加载超时（5 分钟），请检查模型与运行时。", error);
-        }
-        catch { await StopProcessAsync(launchedProcess); throw; }
-        finally
-        {
-            startupCancellation = null;
-            completion.SetResult();
+            throw;
         }
     }
 
-    internal static void ConfigureVision(ProcessStartInfo start, OcrSettings settings)
+    internal static void ConfigureVision(ProcessStartInfo start, OcrSettings settings, bool auto_gpu = false)
     {
-        if (!settings.UseGpu || !settings.UseGpuForVision)
+        bool use_vision = settings.AutoBackend ? auto_gpu : settings.UseGpu && settings.UseGpuForVision;
+        if (!use_vision)
         {
             start.ArgumentList.Add("--no-mmproj-offload");
             return;

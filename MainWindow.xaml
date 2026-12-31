@@ -27,6 +27,7 @@
               <ComboBoxItem x:Name="GpuLanguageMode" Content="GPU（CPU 处理图片）"/>
               <ComboBoxItem x:Name="GpuVisionMode" Content="GPU（视觉加速）"
                             ToolTip="图片和文字均使用 GPU。若大图识别失败，请切回 GPU（CPU 处理图片）。"/>
+              <ComboBoxItem x:Name="AutoMode" Content="自动（CUDA / Vulkan / CPU）"/>
             </ComboBox>
             <TextBlock Text="本机端口" VerticalAlignment="Center" Margin="22,0,10,0"/><TextBox x:Name="PortBox" Width="70" Text="8091" AutomationProperties.Name="本机端口"/>
             <TextBlock Text="需新版 llama.cpp；此版本不启用 NPU。" VerticalAlignment="Center" Foreground="#607787" Margin="20,0,0,0"/>
