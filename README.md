@@ -74,7 +74,7 @@ node .\checks\Verify-Preview.cjs
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\Publish.ps1
 ```
 
-准备好项目根目录的 `runtime` 和模型后，用 Visual Studio 打开 `XiaomiOcr.sln`，选择 XiaomiOcr 为启动项目，按 F5 即可运行。编译自动增量复制运行时及其子目录，模型文件仍使用原路径。
+准备好项目根目录的 `runtime` 和模型后，用 Visual Studio 打开 `XiaomiOcr.sln`，选择 XiaomiOcr 为启动项目，按 F5 即可运行。编译只增量复制 `llama-server` 必需文件（保留 CUDA、CPU 子目录结构）和预览实际使用的 KaTeX 文件，模型文件仍使用原路径。
 
 - 调试程序位于 `bin\Debug\net8.0-windows\XiaomiOcr.exe`。
 - Release 编译输出位于 `bin\Release\net8.0-windows\`。

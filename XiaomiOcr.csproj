@@ -12,9 +12,38 @@
   <ItemGroup><Compile Remove="checks\**\*.cs" /></ItemGroup>
   <ItemGroup><Resource Include="Assets\app-icon.ico" /></ItemGroup>
   <ItemGroup><PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4314.35" /></ItemGroup>
-  <ItemGroup><Content Include="Assets\katex\**\*" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" /></ItemGroup>
   <ItemGroup>
-    <!-- 调试和发布共用运行时复制规则，保留 CUDA、CPU 等子目录。 -->
-    <None Update="runtime\**\*" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <!-- 仅复制正式预览实际加载的文件；第三方源目录仍完整保留。 -->
+    <Content Include="Assets\katex\preview.html;
+                     Assets\katex\preview.css;
+                     Assets\katex\preview.js;
+                     Assets\katex\katex.min.css;
+                     Assets\katex\katex.min.js;
+                     Assets\katex\marked.umd.js;
+                     Assets\katex\LICENSE;
+                     Assets\katex\marked-LICENSE.md;
+                     Assets\katex\fonts\*.woff2"
+             CopyToOutputDirectory="PreserveNewest"
+             CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- 调试和发布只带 llama-server 及其后端依赖，保留 CUDA、CPU 子目录结构。 -->
+    <None Update="runtime\**\llama-server.exe;
+                   runtime\**\llama-server-impl.dll;
+                   runtime\**\llama-common.dll;
+                   runtime\**\llama.dll;
+                   runtime\**\ggml.dll;
+                   runtime\**\ggml-base.dll;
+                   runtime\**\mtmd.dll;
+                   runtime\**\libomp.dll;
+                   runtime\**\ggml-cpu-*.dll;
+                   runtime\**\ggml-vulkan.dll;
+                   runtime\**\ggml-cuda.dll;
+                   runtime\**\cudart64_*.dll;
+                   runtime\**\cublas64_*.dll;
+                   runtime\**\cublasLt64_*.dll;
+                   runtime\**\LICENSE*"
+          CopyToOutputDirectory="PreserveNewest"
+          CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

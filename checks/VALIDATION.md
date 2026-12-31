@@ -65,6 +65,15 @@ dotnet run --project checks\XiaomiOcr.Checks.csproj -c Release -- --compare chec
 dotnet run --project checks\XiaomiOcr.Checks.csproj -c Release -- --compare checks\formula-baseline.png D:\models\Xiaomi-OCR-0.BF16.gguf
 ```
 
+## 发布资源裁剪验证
+
+2026-12-31，Windows 11 x64，Intel Graphics。
+
+- Debug、Release 和正式发布输出均只包含 25 个 llama-server 运行文件（85.99 MiB）和 28 个 KaTeX 文件（634.6 KiB）；源目录和许可证未删除。
+- 使用 Debug 输出中的精简运行时完成两次真实 OCR：自动选择 Vulkan0 和手动 CPU 均恢复预期金额与年份，结果一致。
+- 发布脚本可清除目标目录中的占位残留文件；C# 回归测试与正式预览测试全部通过。
+- 本机没有 CUDA 运行时；CUDA 文件名规则按 b12428 官方包清单配置，未在本机执行 CUDA 推理。
+
 ## 初版验证
 
 2026-11-16，Windows 11 x64，Intel Core Ultra 5 336H / Intel Graphics。
