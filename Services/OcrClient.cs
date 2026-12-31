@@ -21,9 +21,6 @@ public sealed class OcrClient(HttpClient http)
     public const string FormulaPrompt = "Identify the formula in the image and represent it using LATEX format. Preserve every symbol and its exact position. Distinguish baseline operators from superscripts and subscripts. Do not simplify, infer, or correct the mathematical expression.";
     public const string DocumentPrompt = "Extract all information from the main body of the document image and represent it in markdown format, ignoring headers and footers. Tables should be expressed in OTSL format, formulas in the document should be represented using LATEX format, and the parsing should be organized according to the reading order.";
 
-    public async Task<OcrResult> RecognizeAsync(int port, byte[] png, bool document, CancellationToken ct)
-        => await RecognizeAsync(port, png, document ? OcrMode.Document : OcrMode.Text, ct);
-
     public Task<OcrResult> RecognizeAsync(int port, byte[] png, OcrMode mode, CancellationToken ct)
         => RecognizeAsync(port, png, mode, ct, null);
 

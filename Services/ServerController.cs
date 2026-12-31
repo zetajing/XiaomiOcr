@@ -178,17 +178,26 @@ public sealed class ServerController : IDisposable
         if (stopped_process is not null) await StopProcessAsync(stopped_process);
     }
 
+    // 正常停止与 Dispose 兜底共用终止逻辑，只有异步停止需要等待进程退出。
+    private static bool RequestProcessExit(Process stopped_process)
+    {
+        try
+        {
+            if (stopped_process.HasExited) return false;
+            stopped_process.Kill(entireProcessTree: true);
+            return true;
+        }
+        // 进程尚未启动或恰好在检查后退出时，不需要再发送终止命令。
+        catch (InvalidOperationException) { return false; }
+    }
+
     private async Task StopProcessAsync(Process stopped_process)
     {
         bool has_stopped = false;
         try
         {
-            // Start 失败时 Process 尚未关联系统进程，无需执行终止操作。
-            try { _ = stopped_process.Id; }
-            catch (InvalidOperationException) { has_stopped = true; return; }
-            if (!stopped_process.HasExited)
+            if (RequestProcessExit(stopped_process))
             {
-                stopped_process.Kill(entireProcessTree: true);
                 using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
                 await stopped_process.WaitForExitAsync(timeout.Token);
             }
@@ -207,12 +216,16 @@ public sealed class ServerController : IDisposable
 
     public void Stop()
     {
-        var stoppedProcess = process;
+        var stopped_process = process;
+        if (stopped_process == null) return;
         process = null;
-        if (stoppedProcess is null) return;
-        try { if (!stoppedProcess.HasExited) stoppedProcess.Kill(entireProcessTree: true); }
-        catch (InvalidOperationException) { }
-        finally { stoppedProcess.Dispose(); }
+        try { RequestProcessExit(stopped_process); }
+        finally { stopped_process.Dispose(); }
     }
-    public void Dispose() { Stop(); healthClient.Dispose(); }
+
+    public void Dispose()
+    {
+        try { Stop(); }
+        finally { healthClient.Dispose(); }
+    }
 }

@@ -46,6 +46,8 @@ Intel Core Ultra 5 336H、Intel Graphics、Vulkan b12428，使用相同的 Q6_K 
 
 ## 公式识别与预览更新
 
+模型对比输出保存在 `artifacts/compare/<图片名>/<模型名>/<时间>/`，不再覆盖检查目录中的样本。
+
 - 新增公式模式与符号位置约束，默认文档解析；小图精细处理和自动浅色底可分别关闭。
 - 从用户提供的界面截图提取公式区域，重采样至 457 × 212，作为近似复现输入；这不是原始截图文件，不能代替对原图的精度评估。
 - Q6 与 BF16 对照：基础文字、公式、精细公式、精细文档模式均完成真实推理。两种权重都将卷积星号输出成上标，故未宣称 BF16 或放大解决了该符号的准确率问题，保留 Q6 为默认。BF16 文件留在 D:\models 供后续对照，SHA-256 d796fa2cd211ba39a40f37691fc0046aa49f59c7968ec844eb9e81f2ae476a52。
@@ -53,11 +55,12 @@ Intel Core Ultra 5 336H、Intel Graphics、Vulkan b12428，使用相同的 Q6_K 
 - 从真实输出提取的 31 段公式全部通过离线 KaTeX 渲染检查，包含行内与独立公式、矩阵、粗体、黑板粗体和公式编号。
 - 发现 Vulkan 视觉编码在大图上偶发 mtmd 失败并退出；改为 CPU 视觉编码、GPU 语言模型。相同密集页面在兼容模式下完整推理约 57.2 秒，未截断；服务异常退出也会通知窗口刷新状态。
 - 最终桌面端到端检查通过：启动兼容模式、载入 dense-equations.jpg、点击识别，窗口显示 4605 字符 / 57.7 秒，并正确呈现正文中的行内公式和带编号的独立公式卡片。应用保持打开供继续使用。
-- .NET 检查覆盖模式提示词、数学分隔符、原文符号保持、图片反色开关、精细输入尺寸、异常结果及取消；源码 Release 构建无警告、无错误。
+- .NET 检查覆盖模式提示词、图片反色开关、精细输入尺寸、异常结果及取消。预览测试使用正式渲染器检查数学分隔符、原文符号和 31 段真实公式。
 
 ```powershell
 dotnet run --project checks\XiaomiOcr.Checks.csproj -c Release
-node checks\Verify-Math.cjs
+npm ci --prefix checks --ignore-scripts
+node checks\Verify-Preview.cjs
 dotnet run --project checks\XiaomiOcr.Checks.csproj -c Release -- --compare checks\formula-baseline.png
 dotnet run --project checks\XiaomiOcr.Checks.csproj -c Release -- --compare checks\formula-baseline.png D:\models\Xiaomi-OCR-0.BF16.gguf
 ```

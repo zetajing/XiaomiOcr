@@ -79,13 +79,29 @@ assert.equal(
 );
 assert.equal(window.pwned, undefined);
 assert.ok(result.textContent.includes("<script>"));
+assert.equal(
+  show(String.raw`正文\[\frac{1}{\sqrt{2\pi\sigma^2}}\]说明\((f*g)(z)\)`)
+    .formulas,
+  2,
+);
+assert.equal(result.querySelectorAll("annotation")[1].textContent, "(f*g)(z)");
+assert.equal(show("$$x^2$$ and $y_1$").formulas, 2);
+assert.equal(show("unfinished \\[x").formulas, 0);
+for (const latex of [
+  String.raw`\begin{array}{l}x^2 \\ y_1\end{array}`,
+  String.raw`\mathbf{S}_{[t]}^{r}=\sum_{i=1}^{r}\boldsymbol{k}_i\tag{6}`,
+  String.raw`\mathbb{R}^{d\times d}`,
+]) {
+  const formula = show(latex, true);
+  assert.equal(formula.errors, 0);
+  assert.equal(formula.formulas, 1);
+}
 const realText = fs.readFileSync(
   "checks/dense-equations-document-precision-q6.txt",
   "utf8",
 );
-const expectedMath = JSON.parse(
-  fs.readFileSync("checks/math-blocks.json", "utf8"),
-).filter((part) => part.IsMath).length;
+// 固定真实样本的预期值，避免按被测解析逻辑重新生成答案。
+const expectedMath = 31;
 const realStats = show(realText);
 assert.equal(
   realStats.errors,

@@ -44,34 +44,7 @@ static T OnSta<T>(Func<T> action)
 
 if (args.Length >= 2 && args[0] == "--compare")
 {
-    using var compareServer = new ServerController();
-    var compareSettings = OcrSettings.Load(); compareSettings.Port = 8092;
-    if (args.Length > 2 && !args[2].StartsWith("--")) compareSettings.ModelPath = args[2];
-    if (args.Contains("--cpu")) compareSettings.UseGpu = false;
-    string serverLog = Path.Combine(Path.GetDirectoryName(args[1])!, "compare-server.log");
-    File.WriteAllText(serverLog, "");
-    var logLock = new object();
-    compareServer.Log += line => { lock(logLock) File.AppendAllText(serverLog, line + Environment.NewLine); };
-    await compareServer.StartAsync(compareSettings, default);
-    var original = OnSta(() => { using var stream = File.OpenRead(args[1]); var source = BitmapFrame.Create(stream, BitmapCreateOptions.None, BitmapCacheOption.OnLoad); source.Freeze(); return source; });
-    using var realHttp = new HttpClient { Timeout = TimeSpan.FromMinutes(4) };
-    var realClient = new OcrClient(realHttp);
-    var scenarios = args[1].Contains("dense-equations") ? new[] { ("document-precision", OcrMode.Document, true, false) } : new[] {
-        ("text-original", OcrMode.Text, false, false),
-        ("formula-original", OcrMode.Formula, false, false),
-        ("formula-precision", OcrMode.Formula, true, true),
-        ("document-precision", OcrMode.Document, true, true) };
-    foreach (var (name, mode, precision, dark) in scenarios)
-    {
-        var prepared = OnSta(() => ImagePreparation.Prepare(original, precision, dark));
-        var watch = System.Diagnostics.Stopwatch.StartNew();
-        var response = await realClient.RecognizeAsync(compareServer.Port, prepared.Png, mode, default);
-        Console.WriteLine($"{name}: {prepared.Width}x{prepared.Height}, inverted={prepared.Inverted}, {watch.Elapsed.TotalSeconds:F1}s\n{response.Text}\n");
-        string suffix = args.Length > 2 ? "-bf16" : "-q6";
-        await File.WriteAllTextAsync(Path.Combine(Path.GetDirectoryName(args[1])!, Path.GetFileNameWithoutExtension(args[1]) + "-" + name + suffix + ".txt"), response.Text);
-        if (name == "formula-precision") await File.WriteAllBytesAsync(Path.Combine(Path.GetDirectoryName(args[1])!, "formula-prepared.png"), prepared.Png);
-        await File.WriteAllTextAsync(Path.Combine(Path.GetDirectoryName(args[1])!, "math-blocks.json"), JsonSerializer.Serialize(MathText.Split(response.Text, mode == OcrMode.Formula)));
-    }
+    await ModelComparison.RunAsync(args);
     return;
 }
 
@@ -168,12 +141,6 @@ ServerController.ConfigureVision(custom_start, new OcrSettings { UseGpu = true, 
 Require(custom_start.Environment[VULKAN_SUBMIT_LIMIT] == "16", "Existing Vulkan override was overwritten");
 Console.WriteLine("PASS: legacy settings, GPU vision selection, bounded submissions and user overrides");
 
-var mathParts = MathText.Split(@"正文\[\frac{1}{\sqrt{2\pi\sigma^2}}\]说明\((f*g)(z)\)");
-Require(mathParts.Count == 4 && mathParts.Count(p => p.IsMath) == 2, "Mixed text/math boundaries were lost");
-Require(mathParts[3].Text == "(f*g)(z)", "Preview must not change recognized formula semantics");
-Require(MathText.Split(@"$$x^2$$ and $y_1$").Count(p => p.IsMath) == 2, "Dollar delimiters are unsupported");
-Require(MathText.Split(@"\frac{x}{y}", true).Single().IsMath, "Bare formula mode is unsupported");
-Require(!MathText.Split(@"unfinished \[x").Any(p => p.IsMath), "Unclosed formula must remain readable source");
 OnSta(() =>
 {
     byte[] pixels = new byte[457 * 212 * 4];
@@ -192,9 +159,7 @@ OnSta(() =>
         "Transparent background changed light image output");
     return true;
 });
-if (File.Exists("checks/dense-equations-document-precision-q6.txt"))
-    await File.WriteAllTextAsync("checks/math-blocks.json", JsonSerializer.Serialize(MathText.Split(await File.ReadAllTextAsync("checks/dense-equations-document-precision-q6.txt"))));
-Console.WriteLine("PASS: mixed math parsing, source preservation, dark image preparation, precision dimensions");
+Console.WriteLine("PASS: dark image preparation and precision dimensions");
 
 string image_path = Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".png");
 try
@@ -303,7 +268,7 @@ if (args.Length == 6 && args[0] == "--live")
     }, deadline.Token);
     Console.WriteLine("Backend: " + server.ActiveBackend);
     using var liveHttp = new HttpClient { Timeout = TimeSpan.FromMinutes(5) };
-    var liveResult = await new OcrClient(liveHttp).RecognizeAsync(server.Port, await File.ReadAllBytesAsync(args[4]), false, deadline.Token);
+    var liveResult = await new OcrClient(liveHttp).RecognizeAsync(server.Port, await File.ReadAllBytesAsync(args[4]), OcrMode.Text, deadline.Token);
     Console.WriteLine("LIVE RESULT: " + liveResult.Text);
     Require(liveResult.Text.Contains("128.50") && liveResult.Text.Contains("2026"), "OCR failed to recover reference amount/year");
     Console.WriteLine("PASS: real model + vision projector + image request + expected OCR text");
@@ -314,7 +279,7 @@ var handler = new StubHandler();
 using var http = new HttpClient(handler);
 var client = new OcrClient(http);
 handler.Reply = """{"choices":[{"message":{"content":" 你好，OCR  "},"finish_reason":"stop"}]}""";
-var result = await client.RecognizeAsync(8091, [1, 2, 3], false, default);
+var result = await client.RecognizeAsync(8091, [1, 2, 3], OcrMode.Text, default);
 Require(result.Text == "你好，OCR" && !result.Truncated, "Unicode response parsing failed");
 Require(handler.Url == "http://127.0.0.1:8091/v1/chat/completions", "Request must remain on loopback");
 using (var request = JsonDocument.Parse(handler.Body!))
@@ -326,21 +291,21 @@ using (var request = JsonDocument.Parse(handler.Body!))
     Require(!root.GetProperty("chat_template_kwargs").GetProperty("enable_thinking").GetBoolean(), "Thinking must be disabled");
 }
 handler.Reply = """{"choices":[{"message":{"content":"# 表格"},"finish_reason":"length"}]}""";
-result = await client.RecognizeAsync(8091, [4], true, default);
+result = await client.RecognizeAsync(8091, [4], OcrMode.Document, default);
 Require(result.Truncated, "Truncation must be visible to users");
 using (var request = JsonDocument.Parse(handler.Body!))
     Require(request.RootElement.GetProperty("messages")[0].GetProperty("content")[1].GetProperty("text").GetString() == OcrClient.DocumentPrompt, "Document mode must use structured parsing prompt");
 handler.Status = HttpStatusCode.BadRequest; handler.Reply = "context size exceeded";
-try { await client.RecognizeAsync(8091, [1], false, default); throw new Exception("HTTP errors must not be accepted"); }
+try { await client.RecognizeAsync(8091, [1], OcrMode.Text, default); throw new Exception("HTTP errors must not be accepted"); }
 catch (InvalidOperationException e) { Require(e.Message.Contains("400") && e.Message.Contains("context size"), "HTTP detail lost"); }
 handler.Status = HttpStatusCode.OK; handler.Reply = "{}";
-try { await client.RecognizeAsync(8091, [1], false, default); throw new Exception("Malformed responses must not be accepted"); }
+try { await client.RecognizeAsync(8091, [1], OcrMode.Text, default); throw new Exception("Malformed responses must not be accepted"); }
 catch (InvalidOperationException) { }
 handler.Reply = """{"choices":[{"message":{"content":""},"finish_reason":"stop"}]}""";
-try { await client.RecognizeAsync(8091, [1], false, default); throw new Exception("Empty OCR results must be reported"); }
+try { await client.RecognizeAsync(8091, [1], OcrMode.Text, default); throw new Exception("Empty OCR results must be reported"); }
 catch (InvalidOperationException e) { Require(e.Message.Contains("未返回"), "Missing empty-result error"); }
 using var canceled = new CancellationTokenSource(); canceled.Cancel();
-try { await client.RecognizeAsync(8091, [1], false, canceled.Token); throw new Exception("Cancellation was ignored"); }
+try { await client.RecognizeAsync(8091, [1], OcrMode.Text, canceled.Token); throw new Exception("Cancellation was ignored"); }
 catch (OperationCanceledException) { }
 Require(!client.NeedsServerRestart, "Cancellation before sending must not require restart");
 Console.WriteLine("PASS: image payload, task modes, Unicode, truncation, HTTP failures, malformed/empty results, cancellation");
@@ -350,7 +315,7 @@ using (var pending_http = new HttpClient(pending_handler))
 using (var request_cancellation = new CancellationTokenSource())
 {
     var pending_client = new OcrClient(pending_http);
-    Task<OcrResult> pending_request = pending_client.RecognizeAsync(8091, [1], false, request_cancellation.Token);
+    Task<OcrResult> pending_request = pending_client.RecognizeAsync(8091, [1], OcrMode.Text, request_cancellation.Token);
     Require(pending_handler.CallCount == 1, "Expected an in-flight request");
     request_cancellation.Cancel();
     try { await pending_request; throw new Exception("In-flight cancellation was ignored"); }
@@ -359,7 +324,7 @@ using (var request_cancellation = new CancellationTokenSource())
         "Canceled HTTP request must not imply backend completion");
     try
     {
-        await pending_client.RecognizeAsync(8091, [2], false, default);
+        await pending_client.RecognizeAsync(8091, [2], OcrMode.Text, default);
         throw new Exception("A second request was accepted while backend state was uncertain");
     }
     catch (InvalidOperationException) { }
@@ -367,7 +332,7 @@ using (var request_cancellation = new CancellationTokenSource())
     pending_handler.BackendCompletion.SetResult("""{"choices":[{"message":{"content":"重启后识别成功"},"finish_reason":"stop"}]}""");
     Require(pending_client.NeedsServerRestart, "Completing old work must not silently clear the recovery requirement");
     pending_client.ConfirmServerRestarted();
-    var recovered_result = await pending_client.RecognizeAsync(8091, [3], false, default);
+    var recovered_result = await pending_client.RecognizeAsync(8091, [3], OcrMode.Text, default);
     Require(recovered_result.Text == "重启后识别成功" && pending_handler.CallCount == 2,
         "New server session must permit recognition again");
 }
@@ -380,7 +345,7 @@ foreach (Exception failure in new Exception[] { new TaskCanceledException("simul
     var failure_client = new OcrClient(failure_http);
     try
     {
-        await failure_client.RecognizeAsync(8091, [1], false, default);
+        await failure_client.RecognizeAsync(8091, [1], OcrMode.Text, default);
         throw new Exception("Transport failure was ignored");
     }
     catch (Exception error) when (error is OperationCanceledException or HttpRequestException) { }

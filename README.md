@@ -69,7 +69,6 @@ dotnet run --project .\XiaomiOcr.csproj
 ```powershell
 dotnet build .\XiaomiOcr.csproj -c Release
 dotnet run --project .\checks\XiaomiOcr.Checks.csproj -c Release
-node .\checks\Verify-Math.cjs
 npm ci --prefix .\checks --ignore-scripts
 node .\checks\Verify-Preview.cjs
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\Publish.ps1
